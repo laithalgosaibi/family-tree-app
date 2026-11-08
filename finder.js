@@ -3,7 +3,7 @@
 // said both ways round, with the side of the family, the ancestors they share,
 // and every person on the line between them.
 // On a phone it fills the screen, with a button to see the line on the chart.
-// On a Mac it sits down the right of the chart: click a box to set To, ⌥-click to set From.
+// On a Mac it sits down the right of the chart: click one box for From, then another for To.
 // The words come from kin.js and the name matching from find.js.
 
 import * as store from "./store.js";
@@ -26,7 +26,9 @@ const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 let panel = null;
 let hooks = null; // { chart(), reveal(ids), onClose() }
-let state = null; // { from, to, picking: null | "from" | "to", query, mini }
+let state = null; // { from, to, picking: null | "from" | "to", query, mini, next, chosen }
+// next: which box the next click on the chart fills ("from" first, then "to").
+// chosen: the box the person clicked themselves, which a chart click then fills instead.
 
 // panel: the element the finder draws into (the same one as the person card).
 export function init(panelEl, options) {
@@ -49,7 +51,7 @@ export function open({ from, to } = {}) {
   if (!me && !from && to) [from, to] = [to, null]; // nobody is you: the open card's person starts in From
   from = from && store.getPerson(from) ? from : me || null;
   to = to && to !== from && store.getPerson(to) ? to : null;
-  state = { from, to, picking: !from ? "from" : to ? null : "to", query: "", mini: false };
+  state = { from, to, picking: !from ? "from" : to ? null : "to", query: "", mini: false, next: "from", chosen: null };
   document.body.classList.add("finder-on");
   panel.hidden = false;
   draw();
@@ -76,10 +78,27 @@ export function refresh() {
   follow({ move: false });
 }
 
-// Mac: a box on the chart was clicked. ⌥-click sets From, a plain click sets To.
+// Mac: a box on the chart was clicked. The first click sets From and the next one
+// sets To, so two quick clicks compare two people; a third click starts again.
+// If a box was clicked first, the click fills that box. ⌥-click always sets From.
 export function pickFromChart(id, alt) {
   if (!state) return;
-  set(alt ? "from" : "to", id);
+  const slot = alt ? "from" : state.chosen || state.next;
+  if (slot === "from" && !state.chosen) {
+    // A new pair: this person is From and To waits for the next click.
+    state.from = id;
+    state.to = null;
+    state.picking = null;
+    state.query = "";
+    state.next = "to";
+    draw();
+    panel.scrollTop = 0;
+    follow();
+    return;
+  }
+  if (slot === "to" && id === state.from && !state.chosen) return; // the same person again
+  set(slot, id);
+  state.next = slot === "to" ? "from" : "to";
 }
 
 // ---- Choosing people ----
@@ -93,6 +112,7 @@ function set(slot, id) {
     state[slot] = id;
   }
   state.picking = null;
+  state.chosen = null;
   state.query = "";
   draw();
   panel.scrollTop = 0;
@@ -167,6 +187,7 @@ function pairCard(data) {
       "aria-label": `${cap(name)}: ${p ? fullName(p) : "nobody yet"}. Change`,
       onclick: () => {
         state.picking = picking ? null : name;
+        state.chosen = state.picking;
         state.query = "";
         draw();
       },
@@ -185,7 +206,7 @@ function pairCard(data) {
       h("span", { class: "pair-rule", "aria-hidden": "true" }),
       slot("to", state.to),
       h("button", { type: "button", class: "swap", "aria-label": "Swap From and To", disabled: !state.to || !state.from, onclick: swap }, swapIcon())),
-    wide.matches && mouse.matches && h("p", { class: "pair-hint" }, "Click anyone on the chart to set To. ⌥-click sets From."));
+    wide.matches && mouse.matches && h("p", { class: "pair-hint" }, "Click one person on the chart for From, then another for To."));
 }
 
 // ---- Choosing someone by name ----
@@ -225,6 +246,7 @@ function picker(data) {
 
 function cancelPick() {
   state.picking = null;
+  state.chosen = null;
   state.query = "";
   draw();
 }
@@ -267,7 +289,8 @@ const theirWord = (p) => (p.gender === "m" ? "his" : p.gender === "f" ? "her" : 
 function answer(data) {
   const { from, to } = state;
   if (!from) return h("p", { class: "empty finder-empty" }, "Choose the first person, in the From box.");
-  if (!to) return h("p", { class: "empty finder-empty" }, "Choose who to compare with, in the To box.");
+  if (!to) return h("p", { class: "empty finder-empty" },
+    wide.matches && mouse.matches ? "Now click who to compare with on the chart, or search in the To box." : "Choose who to compare with, in the To box.");
   if (from === to) return h("p", { class: "empty finder-empty" }, "From and To are the same person. Choose someone else for one of them.");
 
   const pFrom = data.people[from];
