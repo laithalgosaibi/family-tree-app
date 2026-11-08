@@ -194,7 +194,7 @@ function buildChart() {
 
   chart = createChart(area, {
     onSelect: (id, e) => {
-      // Mac: with the finder open, a click sets To and an ⌥-click sets From.
+      // Mac: with the finder open, the first click sets From and the next sets To.
       if (finder.isOpen() && wide.matches) return finder.pickFromChart(id, e?.altKey);
       showPerson(id);
     },
