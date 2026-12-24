@@ -23,7 +23,10 @@ Plain web files, no build step, so any change is live as soon as it is saved:
 - `finder.js` the relationship finder: pick any two people and see how they are related
 - `branch.js` separate branches: who is not joined to you yet, and likely links worked out from the names
 - `link.js` the Link to the tree screen, which joins a separate branch to the tree
+- `lines.js` family lines: the chart shows one top ancestor and everyone who came from them, and where each box goes
 - `sw.js` lets the app open without internet
+
+The chart shows one family line at a time: a top ancestor on the left and everyone who came from them, one generation per column, left to right. Husbands and wives who married into the line sit just under the person they married, in a dashed box. Their card has See their own family, which opens the family line they come from. Switch lines with the Family line box at the top left of the chart: your own family and your mother's family come first, and the last choice, Whole tree, is the old chart with everyone at once. Search, the relationship finder and Centre on me switch to the right line by themselves.
 
 Everything is saved in the browser on the device being used. Nothing is sent anywhere.
 To move the tree between devices, or keep a safe copy, use the ··· button: Export a backup, then Import a file on the other device.

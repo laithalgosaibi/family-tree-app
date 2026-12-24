@@ -7,6 +7,7 @@ import { layoutTree, BOX_W, BOX_H } from "./layout.js";
 import { pathTo } from "./kin.js";
 import * as fold from "./fold.js";
 import { groups } from "./branch.js";
+import { lineData, layoutLine, WHOLE } from "./lines.js";
 
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 2;
@@ -37,6 +38,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
   let meId = null;
   let selectedId = null;
   let pair = null; // { from, to } while the relationship finder is open
+  let line = WHOLE; // the top ancestor of the family line showing, or WHOLE for everyone at once
   const listeners = new Set();
 
   function apply({ animate = false } = {}) {
@@ -91,12 +93,14 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
   // ---- Drawing ----
 
   function draw() {
-    // Folded branches are left out before working out positions.
-    const shown = fold.view(data);
+    // Only the family line showing is drawn. Folded branches are left out too,
+    // before working out positions.
+    const byLine = line !== WHOLE && data.people[line];
+    const shown = fold.view(byLine ? lineData(data, line) : data);
     // Working out positions takes a moment on a big tree, so it is only redone
     // when the people or links shown have changed (not when someone is tapped).
-    const key = JSON.stringify(shown.data);
-    if (key !== layoutKey) { layout = layoutTree(shown.data); layoutKey = key; }
+    const key = (byLine ? line : WHOLE) + JSON.stringify(shown.data);
+    if (key !== layoutKey) { layout = byLine ? layoutLine(shown.data, line) : layoutTree(shown.data); layoutKey = key; }
     const pad = 40;
     svg.setAttribute("width", layout.width + pad * 2);
     svg.setAttribute("height", layout.height + pad * 2);
@@ -133,6 +137,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
       box.type = "button";
       box.className = "box";
       if (n.id === meId) box.classList.add("me");
+      if (n.married) box.classList.add("married-in");
       if (onPath.has(n.id)) box.classList.add("on-path");
       if (n.id === selectedId) box.classList.add("selected");
       const end = pair ? (n.id === pair.from ? "From" : n.id === pair.to ? "To" : null) : null;
@@ -162,14 +167,15 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
       els.push(box);
 
       // The small button under anyone with children: − folds them away, +N opens them again.
-      if (branch || shown.canFold.has(n.id)) {
+      // In a family line, the − sits with the person who is in the line by blood, not under their husband or wife.
+      if (branch || (shown.canFold.has(n.id) && !n.married)) {
         const name = p.first;
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = branch ? "fold open-btn" : "fold";
         btn.dataset.fold = n.id;
-        btn.style.left = n.x + BOX_W / 2 + "px";
-        btn.style.top = n.y + BOX_H + "px";
+        btn.style.left = (n.fold ? n.fold.x : n.x + BOX_W / 2) + "px";
+        btn.style.top = (n.fold ? n.fold.y : n.y + BOX_H) + "px";
         if (branch) {
           btn.classList.toggle("has-me", branch.hasMe);
           btn.textContent = "+" + branch.count + (branch.hasMe ? " · you" : "");
@@ -380,6 +386,13 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
         apply();
       }
     },
+    // Show one family line (its top ancestor's id), or WHOLE for the whole tree.
+    setLine(id, { keep } = {}) {
+      if (id === line) return;
+      line = id;
+      if (data) this.update(data, { keep });
+    },
+    get line() { return line; },
     select(id) {
       selectedId = id;
       draw();
