@@ -1,35 +1,47 @@
 /* The look, from the Claude Design screens: warm paper, dark ink, gold.
    Colours and fonts are in one place so they can be changed easily. */
 :root {
-  --bg: #efeeec;
-  --surface: #f4f3f1;
+  --bg: #f6f1e7;
+  --surface: #fffdf8;
   --ink: #1e1d1b;
   --muted: #6d6a64;
-  --faint: #a3a09a;
-  --line: #d9d6d0;
+  --faint: #a39b8c;
+  --line: #e2d8c4;
   --gold: #b07d2b;
   --gold-ink: #8f6420;
   --gold-soft: #fbf0dc;
   --danger: #b3412f;
-  --chart-line: #bdb9b2;
-  --radius: 4px;
+  --chart-line: #c9bda6;
+  --green: #1f3d33;       /* the top bar */
+  --on-green: #f6f1e7;    /* writing on the top bar */
+  --gold-light: #e9c98a;  /* gold on green */
+  --me-bg: #1f3d33;       /* your own box on the chart */
+  --me-ink: #f6f1e7;
+  --shadow: rgba(60, 45, 20, 0.06);
+  --radius: 8px;
   --font-heading: "Cormorant Garamond", "Iowan Old Style", Georgia, serif;
-  --font-body: "Source Serif 4", "Iowan Old Style", Georgia, serif;
+  --font-body: "Source Sans 3", -apple-system, "Helvetica Neue", Arial, sans-serif;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #171614;
-    --surface: #201f1c;
-    --ink: #f0ede7;
-    --muted: #a8a49c;
-    --faint: #6f6b64;
-    --line: #36332e;
-    --gold: #d6a24f;
+    --bg: #121a17;
+    --surface: #1a2521;
+    --ink: #efe9dc;
+    --muted: #a9a294;
+    --faint: #6f6a60;
+    --line: #2e3b35;
+    --gold: #d6a650;
     --gold-ink: #e2b469;
-    --gold-soft: #2e2617;
+    --gold-soft: #2e2817;
     --danger: #ef8a78;
-    --chart-line: #57534c;
+    --chart-line: #4a5750;
+    --green: #15302a;
+    --on-green: #efe9dc;
+    --gold-light: #e2bd7a;
+    --me-bg: #2f5e4d;
+    --me-ink: #f6f1e7;
+    --shadow: rgba(0, 0, 0, 0.25);
   }
 }
 
@@ -1272,3 +1284,51 @@ body.chart-mode .top { z-index: 10; }
   .line-bar { padding-left: 4px; }
   .line-select { max-width: calc(100vw - 40px); }
 }
+
+/* ---- The green and gold look (Heritage): top bar, boxes and lineage ---- */
+
+.top {
+  background-color: var(--green);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Cpath d='M20 4 L24 16 L36 20 L24 24 L20 36 L16 24 L4 20 L16 16 Z M20 10 L30 20 L20 30 L10 20 Z' fill='none' stroke='%23e9c98a' stroke-opacity='0.16' stroke-width='1'/%3E%3C/svg%3E");
+  color: var(--on-green);
+  border-bottom: 1px solid rgba(233, 201, 138, 0.25);
+}
+.top h1 { font-weight: 600; font-size: 24px; }
+.menu-btn, .search-open { color: var(--gold-light); }
+.menu-btn:active { color: var(--on-green); }
+@media (min-width: 700px) {
+  .top .search-box {
+    background: rgba(0, 0, 0, 0.2);
+    border-color: rgba(233, 201, 138, 0.35);
+    color: var(--gold-light);
+  }
+  .top .search-box:focus-within { border-color: var(--gold-light); }
+  .top .search-box input.search-input { color: var(--on-green); }
+  .top .search-input::placeholder { color: rgba(246, 241, 231, 0.6); }
+  body.chart-mode .finder-open {
+    background: transparent;
+    border-color: rgba(233, 201, 138, 0.5);
+    color: var(--on-green);
+  }
+  .finder-open .icon { color: var(--gold-light); }
+  body.finder-on .finder-open { background: rgba(233, 201, 138, 0.18); border-color: var(--gold-light); }
+}
+@media (min-width: 700px) and (hover: hover) { body.chart-mode .finder-open:hover { border-color: var(--gold-light); } }
+
+.box { box-shadow: 0 1px 3px var(--shadow); }
+.box.married-in { background: transparent; box-shadow: none; }
+.box.me { background: var(--me-bg); border-color: var(--me-bg); color: var(--me-ink); }
+.box.me .box-rest, .box.me .box-you { color: var(--gold-light); }
+.box.me.selected, .box.me.pair-end { border-color: var(--gold); }
+
+.line-bar { box-shadow: 0 4px 12px var(--shadow); }
+.line-label { font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--gold-ink); }
+
+.person-lineage {
+  margin: 4px 0 0;
+  font-family: var(--font-heading);
+  font-size: 18px;
+  font-style: italic;
+  color: var(--muted);
+}
+

@@ -140,6 +140,23 @@ export function parentsLabel(p, { full = false } = {}) {
   return word + " of " + names.join(full ? " and " : " & ");
 }
 
+// "Fahad bin Hamad bin Rashid": first names up the father's line, up to five
+// names. Only returned when it adds something, so a grandfather must be known.
+export function lineageLabel(p) {
+  const names = [p.first];
+  const seen = new Set([p.id]);
+  let cur = p;
+  while (names.length < 5) {
+    const dad = parentsOf(cur.id).find((x) => x.gender === "m" && !seen.has(x.id));
+    if (!dad) break;
+    seen.add(dad.id);
+    names.push(dad.first);
+    cur = dad;
+  }
+  if (names.length < 3) return "";
+  return names.map((n, i) => (i === 0 ? n : (i === 1 && p.gender === "f" ? "bint " : "bin ") + n)).join(" ");
+}
+
 // ---- Rules for links ----
 
 // True if `ancestorId` is `id` or appears above `id` in the tree.
