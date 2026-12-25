@@ -4,10 +4,10 @@
 // Where things go is worked out in layout.js.
 
 import { layoutTree, BOX_W, BOX_H } from "./layout.js";
-import { pathTo, relationship } from "./kin.js";
+import { pathTo } from "./kin.js";
 import * as fold from "./fold.js";
 import { groups } from "./branch.js";
-import { lineData, layoutLine, CLOSE, WHOLE } from "./lines.js";
+import { lineData, layoutLine, WHOLE } from "./lines.js";
 
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 2;
@@ -20,7 +20,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 // options.onSelect(id, event): a box was tapped. options.onEmpty(): empty space was tapped.
 // options.onFold(id): the − or +N button under a box was tapped.
 // options.insets(): how much of the chart is covered by the person panel { right, bottom }.
-export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
+export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, insets }) {
   const world = document.createElement("div");
   world.className = "chart-world";
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -33,28 +33,12 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
   let tx = 0;
   let ty = 0;
   let layout = null;
-  let cardWidth = BOX_W;
-  // Narrow columns keep four generations legible on phones. Only horizontal
-  // positions change. Text, vertical gaps and touch targets stay full height.
-  function compactColumns(graph) {
-    const ratio = clamp((container.clientWidth - 24)/graph.width,0.54,1);
-    cardWidth = BOX_W * ratio;
-    if (ratio >= 1) return;
-    graph.width *= ratio;
-    for (const n of graph.nodes.values()) n.x *= ratio;
-    for (const part of graph.parts) { part.x *= ratio; part.width *= ratio; }
-    for (const link of [...graph.lines.spouseLines,...graph.lines.childLines]) {
-      link.points = link.points.map(([x,y])=>[x*ratio,y]);
-      if (link.badge) link.badge.x *= ratio;
-    }
-  }
   let layoutKey = null;
   let data = null;
   let meId = null;
   let selectedId = null;
   let route = null;
   let pair = null; // { from, to } while the relationship finder is open
-  let focus = null;
   let line = WHOLE; // the top ancestor of the family line showing, or WHOLE for everyone at once
   const listeners = new Set();
 
@@ -91,10 +75,11 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
   function boxOnScreen(id) {
     const n = layout?.nodes.get(id);
     if (!n) return null;
-    return { x: tx + n.x * scale, y: ty + n.y * scale, w: cardWidth * scale, h: BOX_H * scale };
+    return { x: tx + n.x * scale, y: ty + n.y * scale, w: BOX_W * scale, h: BOX_H * scale };
   }
 
-  function centreOn(id, { animate = true, onlyIfHidden = false } = {}) {
+  function centreOn(id, { animate = true, onlyIfHidden = false, adjacent = false } = {}) {
+    clearTimeout(panTimer);
     const n = layout?.nodes.get(id);
     if (!n) return;
     const v = visibleArea();
@@ -103,8 +88,26 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
       const m = 16;
       if (b.x >= m && b.y >= m + v.top && b.x + b.w <= v.w - m && b.y + b.h <= v.top + v.h - m) return;
     }
-    tx = v.w / 2 - (n.x + cardWidth / 2) * scale;
+    tx = v.w / 2 - (n.x + BOX_W / 2) * scale;
+    // On a narrow screen, show the next full column alongside the person.
+    // Move the camera only. The family layout and the user's zoom stay intact.
+    if (adjacent && !route && line !== WHOLE && v.w < 700) {
+      const edge = layout.lines.childLines.find(l => l.parents.includes(id));
+      const other = edge?.child || layout.lines.childLines.find(l => l.child === id)?.parents[0];
+      const next = layout.nodes.get(other);
+      if (next && (Math.abs(next.x - n.x) + BOX_W) * scale <= v.w - 18)
+        tx -= (next.x - n.x) / 2 * scale;
+    }
     ty = v.top + v.h / 2 - (n.y + BOX_H / 2) * scale;
+    if (adjacent && !route && line !== WHOLE) {
+      // When a jump lands near the edge, use spare space for relatives.
+      const width = layout.width * scale, height = layout.height * scale;
+      const pad = Math.min(40, v.h * .1);
+      if (width <= v.w - 24) tx = (v.w - width)/2;
+      else tx = clamp(tx, v.w - width - 12, 12);
+      if (height <= v.h - 2*pad) ty = v.top + (v.h - height)/2;
+      else ty = clamp(ty, v.top + v.h - height - pad, v.top + pad);
+    }
     apply({ animate });
   }
 
@@ -113,14 +116,10 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
   function draw() {
     // Only the family line showing is drawn. Folded branches are left out too,
     // before working out positions.
-    const byLine = line !== WHOLE && line !== CLOSE && data.people[line];
-    const rootId = focus || data.meId;
-    const local = line === CLOSE && data.people[rootId];
-    world.classList.toggle("neighbourhood", !!local && !route);
-    const group = !route && (byLine || local) ? lineData(data, line, rootId) : data;
-    const shown = route ? {branches:new Map(),canFold:new Set()} : fold.view(group);
+    const byLine = line !== WHOLE && data.people[line];
+    const shown = route ? {branches:new Map(),canFold:new Set()} :
+      fold.view(byLine ? lineData(data, line) : data);
     if (route) {
-      cardWidth = BOX_W;
       // The path length depends on generations, not tree size.
       const nodes = new Map(), childLines = [];
       route.forEach((id,i) => {
@@ -131,15 +130,12 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
       layout = { nodes, lines:{childLines,spouseLines:[]}, parts:[], width:BOX_W,height:route.length*(BOX_H+20) };
       layoutKey = null;
     } else {
-      const key = [line,rootId,container.clientWidth,JSON.stringify(shown.data)].join("|");
+      const key = line + "|" + JSON.stringify(shown.data);
       if (key !== layoutKey) {
-        layout = byLine ? layoutLine(shown.data,line) : layoutTree(local ? {...shown.data,meId:rootId} : shown.data);
-        cardWidth = BOX_W;
-        if (local && container.clientWidth < 700) compactColumns(layout);
+        layout = byLine ? layoutLine(shown.data,line) : layoutTree(shown.data);
         layoutKey = key;
       }
     }
-    world.classList.toggle("compact-columns",cardWidth < 124);
     const pad = 40;
     svg.setAttribute("width", layout.width + pad * 2);
     svg.setAttribute("height", layout.height + pad * 2);
@@ -184,24 +180,14 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
       const branch = shown.branches.get(n.id);
       if (branch) box.classList.add("folded");
       box.dataset.id = n.id;
-      box.style.width = (route ? 238 : cardWidth) + "px";
+      if (route) box.style.width = "238px";
       box.style.left = (n.x - (route ? (238 - BOX_W) / 2 : 0)) + "px";
       box.style.top = n.y + "px";
       box.setAttribute("aria-label", [p.first, rest].filter(Boolean).join(" ") + (n.id === meId ? ", you" : ""));
       const first = document.createElement("span");
       first.className = "box-first";
       first.textContent = p.first;
-      if (local && !route) {
-        const label = document.createElement("span");
-        label.className = "box-role";
-        const role = n.id === rootId ? (rootId === meId ? "You" : "Focus") :
-          relationship(group,rootId,n.id).words;
-        if (role && role !== "You") box.setAttribute("aria-label", box.getAttribute("aria-label") + ", " + role);
-        label.textContent = role;
-        box.append(label);
-        if (n.id === rootId) box.classList.add("focus");
-        box.title = [p.first,rest].filter(Boolean).join(" ") + " · " + role;
-      }
+      box.title = [p.first, rest].filter(Boolean).join(" ");
       box.append(first);
       if (rest) {
         const sub = document.createElement("span");
@@ -209,7 +195,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
         sub.textContent = rest;
         box.append(sub);
       }
-      if (end || (n.id === meId && (!local || rootId !== meId))) {
+      if (end || n.id === meId) {
         const tag = document.createElement("span");
         tag.className = "box-you";
         tag.textContent = end || "You";
@@ -225,7 +211,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
         btn.type = "button";
         btn.className = branch ? "fold open-btn" : "fold";
         btn.dataset.fold = n.id;
-        btn.style.left = (n.fold ? n.fold.x : n.x + cardWidth / 2) + "px";
+        btn.style.left = (n.fold ? n.fold.x : n.x + BOX_W / 2) + "px";
         btn.style.top = (n.fold ? n.fold.y : n.y + BOX_H) + "px";
         if (branch) {
           btn.classList.toggle("has-me", branch.hasMe);
@@ -361,6 +347,28 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
     }
   });
 
+  // Update the trail after a gesture. If a very long drag leaves only
+  // empty space, bring the nearest card back within reach.
+  let panTimer;
+  function endPan() {
+    clearTimeout(panTimer);
+    panTimer = setTimeout(() => {
+      if (!container.isConnected || pointers.size || !layout || route || pair) return;
+      const v = visibleArea();
+      let nearest, distance = Infinity, visible;
+      for (const id of layout.nodes.keys()) {
+        const b = boxOnScreen(id);
+        const x = b.x + b.w/2, y = b.y + b.h/2;
+        const d = Math.hypot(x - v.w/2, y - v.top - v.h/2);
+        if (d < distance) { nearest = id; distance = d; }
+        if (x >= 0 && x <= v.w && y >= v.top && y <= v.top+v.h &&
+            (!visible || d < visible.distance)) visible = {id, distance:d};
+      }
+      if (!visible && nearest) centreOn(nearest);
+      if (nearest) onPanEnd?.(visible?.id || nearest);
+    }, 160);
+  }
+
   const release = (e) => {
     if (!pointers.has(e.pointerId)) return;
     pointers.delete(e.pointerId);
@@ -373,6 +381,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
       drag = null;
       pinch = null;
       container.classList.remove("dragging");
+      if (moved) endPan();
     }
   };
   container.addEventListener("pointerup", release);
@@ -405,6 +414,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
       tx -= e.deltaX * unit;
       ty -= e.deltaY * unit;
       apply();
+      endPan();
     }
   }, { passive: false });
 
@@ -428,7 +438,6 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
       const before = keep ? boxOnScreen(keep) : null;
       data = newData;
       meId = newData.meId;
-      if (focus && !newData.people[focus]) focus = null;
       if (route?.some(id => !newData.people[id])) route = null;
       if (selectedId && !newData.people[selectedId]) selectedId = null;
       draw();
@@ -440,25 +449,41 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
       }
     },
     // Show one family line (its top ancestor's id), or WHOLE for the whole tree.
-    setLine(id, { keep, person = null } = {}) {
-      if (id === line && person === focus) return;
-      focus = person;
+    setLine(id, { keep } = {}) {
+      clearTimeout(panTimer);
+      if (id === line) return;
       line = id;
       if (data) this.update(data, { keep });
     },
     get line() { return line; },
-    get focus() { return focus || meId; },
+    // Walk the connections actually drawn here, including a spouse who
+    // married into this line. Cousins can have more than one path by blood.
+    trail(id) {
+      if (!layout.nodes.has(id) || line === WHOLE || route) return [];
+      const path = [], seen = new Set();
+      while (id && !seen.has(id)) {
+        seen.add(id);
+        const married = !!layout.nodes.get(id)?.married;
+        path.unshift({id, married});
+        if (id === line) break;
+        id = married ? layout.lines.spouseLines.find(l => l.b === id)?.a
+          : layout.lines.childLines.find(l => l.child === id)?.parents[0];
+      }
+      return path;
+    },
     get ids() { return [...layout.nodes.keys()]; },
     select(id) {
+      if (selectedId === id) return;
       selectedId = id;
       draw();
     },
     // The two people the relationship finder is comparing, or null to go back to normal.
-    snapshot() { return {scale, tx, ty, line, focus, folded:fold.snapshot()}; },
+    snapshot() { return {scale, tx, ty, line, selectedId, folded:fold.snapshot()}; },
     restore(v) {
+      clearTimeout(panTimer);
       fold.restore(v.folded);
-      focus = data.people[v.focus] ? v.focus : null;
       line = v.line;
+      selectedId = data.people[v.selectedId] ? v.selectedId : null;
       scale = v.scale; tx = v.tx; ty = v.ty;
       route = pair = null;
       draw();
@@ -476,16 +501,16 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
       if (!ns.length) return;
       const x0 = Math.min(...ns.map((n) => n.x));
       const y0 = Math.min(...ns.map((n) => n.y));
-      const x1 = Math.max(...ns.map((n) => n.x + cardWidth));
+      const x1 = Math.max(...ns.map((n) => n.x + BOX_W));
       const y1 = Math.max(...ns.map((n) => n.y + BOX_H));
       const v = visibleArea();
-      const m = cardWidth < BOX_W ? 10 : 16;
+      const m = 16;
       const fit = Math.min((v.w - m * 2) / (route ? 238 : x1 - x0), (v.h - m * 2) / (y1 - y0));
       scale = clamp(Math.min(fit, 1), floor, MAX_SCALE);
       if (scale > fit && focus && layout.nodes.has(focus)) {
         const n = layout.nodes.get(focus);
         if (x1 - x0 > (v.w - 2*m)/scale) {
-          tx = clamp(v.w/2 - (n.x + cardWidth/2)*scale, v.w - m - x1*scale, m - x0*scale);
+          tx = clamp(v.w/2 - (n.x + BOX_W/2)*scale, v.w - m - x1*scale, m - x0*scale);
         } else tx = v.w/2 - ((x0 + x1)/2)*scale;
         ty = v.top + v.h/2 - ((y1-y0)*scale > v.h - 2*m ? n.y + BOX_H/2 : (y0+y1)/2)*scale;
         return apply({animate});
@@ -498,7 +523,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, insets }) {
     has(id) { return !!layout?.nodes.has(id); },
     zoomBy,
     setScale(s) { scale = clamp(s, MIN_SCALE, MAX_SCALE); apply(); },
-    panBy(dx, dy) { tx += dx; ty += dy; apply({ animate: true }); },
+    panBy(dx, dy) { tx += dx; ty += dy; apply({ animate: true }); endPan(); },
     get scale() { return scale; },
     onZoom(fn) { listeners.add(fn); fn(scale); },
   };

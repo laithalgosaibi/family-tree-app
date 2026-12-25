@@ -14,7 +14,6 @@ const STORAGE_KEY = "familyTree.view.v1";
 const COL = BOX_W + 90; // from one generation to the next
 const STACK_GAP = 12; // between a person and the husband or wife under them
 const GAP = 28; // between families, room for the − button too
-export const CLOSE = "immediate";
 export const WHOLE = "all"; // the old chart: everyone at once
 
 // ---- Which line is showing (this device only) ----
@@ -24,8 +23,9 @@ function load() {
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") || {}; } catch { return {}; }
 }
 export function savedLine() { return saved.line ?? null; }
-export function saveLine(line) {
-  saved = { line };
+export function savedPerson() { return saved.person ?? null; }
+export function saveLine(line, person) {
+  saved = { line, person };
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saved)); } catch { /* not important enough to stop the app */ }
 }
 
@@ -99,16 +99,8 @@ export function membersOf(data, root, ix = index(data)) {
 }
 
 // The family data cut down to one family line, ready for fold.js and the layout.
-export function immediate(data, id = data.meId) {
-  const ix = index(data);
-  if (!data.people[id]) return new Set();
-  const parents = ix.parentsOf(id);
-  return new Set([id, ...parents, ...parents.flatMap(ix.parentsOf), ...parents.flatMap(ix.childrenOf), ...ix.childrenOf(id),
-    ...ix.spousesOf(id).map(s => s.id)]);
-}
-
-export function lineData(data, root, focus) {
-  const all = root === CLOSE ? immediate(data, focus) : membersOf(data, root).all;
+export function lineData(data, root) {
+  const { all } = membersOf(data, root);
   const people = {};
   for (const id of all) people[id] = data.people[id];
   return {
@@ -120,8 +112,8 @@ export function lineData(data, root, focus) {
 }
 
 // Is this person in that family line (by blood or by marriage)?
-export function inLine(data, root, id, focus) {
-  return (root === CLOSE ? immediate(data, focus) : membersOf(data, root).all).has(id);
+export function inLine(data, root, id) {
+  return membersOf(data, root).all.has(id);
 }
 
 // Someone who married into this line and has a family line of their own to see.
