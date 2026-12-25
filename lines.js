@@ -99,16 +99,16 @@ export function membersOf(data, root, ix = index(data)) {
 }
 
 // The family data cut down to one family line, ready for fold.js and the layout.
-export function immediate(data) {
-  const ix = index(data), id = data.meId;
+export function immediate(data, id = data.meId) {
+  const ix = index(data);
   if (!data.people[id]) return new Set();
   const parents = ix.parentsOf(id);
-  return new Set([id, ...parents, ...parents.flatMap(ix.childrenOf), ...ix.childrenOf(id),
+  return new Set([id, ...parents, ...parents.flatMap(ix.parentsOf), ...parents.flatMap(ix.childrenOf), ...ix.childrenOf(id),
     ...ix.spousesOf(id).map(s => s.id)]);
 }
 
-export function lineData(data, root) {
-  const all = root === CLOSE ? immediate(data) : membersOf(data, root).all;
+export function lineData(data, root, focus) {
+  const all = root === CLOSE ? immediate(data, focus) : membersOf(data, root).all;
   const people = {};
   for (const id of all) people[id] = data.people[id];
   return {
@@ -120,8 +120,8 @@ export function lineData(data, root) {
 }
 
 // Is this person in that family line (by blood or by marriage)?
-export function inLine(data, root, id) {
-  return (root === CLOSE ? immediate(data) : membersOf(data, root).all).has(id);
+export function inLine(data, root, id, focus) {
+  return (root === CLOSE ? immediate(data, focus) : membersOf(data, root).all).has(id);
 }
 
 // Someone who married into this line and has a family line of their own to see.

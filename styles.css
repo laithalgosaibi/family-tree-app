@@ -1235,55 +1235,38 @@ body.chart-mode .top { z-index: 10; }
 /* At the bottom of a card: set someone else as you, or stop being set as you */
 .me-switch { margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--line); text-align: center; }
 
-/* Family lines: the picker at the top left of the chart, and people who married into the line */
+/* The family name and size share one row with the shortcut to the complete chart. */
 .chart-top {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  right: 12px;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  pointer-events: none;
+  position:absolute; left:0; right:var(--panel-w,0px); top:0; z-index:2;
+  pointer-events:none;
 }
-.chart-top > * { pointer-events: auto; }
-.chart-top .fold-note { position: static; }
-@media (min-width: 700px) { .chart-top { top: 16px; left: 20px; right: auto; } }
 .line-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
-  padding: 4px 4px 4px 14px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  font-size: 14px;
+  display:flex; align-items:center; gap:16px; min-height:56px;
+  padding:0 24px; background:var(--surface); border-bottom:1px solid var(--line);
 }
-.line-label { color: var(--muted); white-space: nowrap; }
-.line-select {
-  min-width: 0;
-  max-width: min(420px, calc(100vw - 150px));
-  min-height: 36px;
-  padding: 4px 28px 4px 10px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--bg);
-  color: var(--ink);
-  font: inherit;
-  font-size: 16px;
-  text-overflow: ellipsis;
+.line-bar button, .chart-top .fold-note { pointer-events:auto; }
+.chart-top .fold-note { position:static; margin:8px 12px 0; width:max-content; }
+.tree-caption { min-width:0; flex:1; display:flex; align-items:baseline; gap:12px; }
+.tree-caption strong { font:600 21px var(--font-heading); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tree-size { font-size:14px; white-space:nowrap; color:var(--muted); }
+.line-bar button { min-height:44px; display:flex; align-items:center; gap:8px; font:600 15px var(--font-body); }
+.line-bar .view-back { padding:0 16px 0 0; position:relative; }
+.line-bar .view-back::after { content:""; position:absolute; height:18px; width:1px; right:0; background:var(--line); }
+.line-bar button:hover { text-decoration:underline; }
+.explore-person { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; margin-top:12px; }
+.explore-person:empty { display:none; }
+@media (max-width:699px) { .chart-top {right:0;} }
+@media (max-width:860px) {
+  .line-bar { gap:10px; padding:6px 14px; }
+  .tree-caption { display:block; }
+  .tree-caption strong { display:block; font-size:18px; }
+  .tree-size { display:block; font-size:12px; }
+  .line-bar button { font-size:14px; gap:5px; }
+  .line-bar .view-back {padding-right:10px;}
 }
+@media (max-width:360px) { .line-bar .icon { display:none; } }
 .box.married-in { border-style: dashed; }
 .box.married-in.me, .box.married-in.on-path, .box.married-in.selected { border-style: solid; }
-.own-line { margin: 10px 0 2px; }
-@media (max-width: 699px) {
-  .line-label { display: none; }
-  .line-bar { padding-left: 4px; }
-  .line-select { max-width: calc(100vw - 40px); }
-}
 
 /* ---- The green and gold look (Heritage): top bar, boxes and lineage ---- */
 
@@ -1321,8 +1304,19 @@ body.chart-mode .top { z-index: 10; }
 .box.me .box-rest, .box.me .box-you { color: var(--gold-light); }
 .box.me.selected, .box.me.pair-end { border-color: var(--gold); }
 
-.line-bar { box-shadow: 0 4px 12px var(--shadow); }
-.line-label { font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--gold-ink); }
+.box { height:80px; padding:8px 10px; align-items:center; text-align:center; border-radius:11px; }
+.box-first, .box-rest, .box-role { max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.box-first { font-size:22px; font-weight:600; line-height:1.15; }
+.box-rest { font-size:13px; margin-top:1px; }
+.box-role { margin-bottom:3px; font:600 10.5px var(--font-body); text-transform:uppercase; letter-spacing:.08em; color:var(--gold-ink); }
+.box.me .box-role {color:var(--gold-light);}
+.neighbourhood .box.me .box-first {padding:0;}
+.neighbourhood .box.focus { border-color:var(--gold); box-shadow:0 0 0 3px var(--bg),0 0 0 4px var(--gold); }
+.neighbourhood .box.me:not(.focus) .box-you { display:none; }
+.neighbourhood .box.me:not(.focus) .box-role::after {content:" · YOU";}
+.chart-world .chart-lines polyline { stroke-width:1.6; }
+.chart-world .chart-lines polyline.gold {stroke-width:2.1;}
+.chart-world .fold:not(.open-btn) { background:var(--surface); color:var(--gold-ink); }
 
 .person-lineage {
   margin: 4px 0 0;
@@ -1341,10 +1335,10 @@ body.chart-mode .top { z-index: 10; }
 .form-bar .btn { max-width:36vw; overflow:hidden; text-overflow:ellipsis; }
 .dup-actions { flex-wrap:wrap; gap:8px; }
 .route-view .chart-top, .route-view .centre { display:none; }
-.chart-top { max-width:calc(100% - 40px - var(--panel-w,0px)); }
+
 #storage-notice { display:flex; justify-content:center; gap:12px; align-items:center; padding:8px; }
 @media (max-width:699px) {
-  .chart-top { max-width:calc(100% - 24px); }
+
   .chart-controls { flex-direction:row; right:12px; bottom:calc(10px + var(--panel-h,0px) + env(safe-area-inset-bottom)); }
   .zoom-group { flex-direction:row; }
   .zoom-group .ctrl.zoom-out { border:0; }
@@ -1364,3 +1358,9 @@ body.chart-mode .top { z-index: 10; }
 #sheet-body .dup + .dup { margin-top:12px; }
 .link-summary { margin:0; overflow-wrap:anywhere; }
 #sheet-body .form-bar { position:sticky; top:-8px; z-index:2; background:var(--surface); padding:8px 0; }
+.compact-columns .box {padding:6px 3px 9px; border-radius:8px;}
+.compact-columns .box-role {font-size:9.5px; letter-spacing:0; text-transform:capitalize;}
+.compact-columns .box-first {font-size:18px;}
+.compact-columns .box-rest {font-size:12px; white-space:normal; overflow-wrap:anywhere; line-height:1.05; max-height:2.1em;}
+.compact-columns .fold:not(.open-btn) {height:20px; min-width:20px;}
+.compact-columns .fold::before {inset:-9px -12px;}

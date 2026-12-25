@@ -29,7 +29,9 @@ Static web files. The family data stays in local browser storage. Use fictional 
 ## Explore a family
 
 - Start with yourself or choose someone else. You can set or change “This is me” on any card.
-- Use the list above the chart for immediate family, a line from an ancestor, or the whole tree. Back restores the previous position, zoom and collapsed branches.
+- My family shows your grandparents, parents, siblings, spouse or spouses, and children. Select someone and choose Explore to see their family. The labels on the chart show how each person is related to the person in focus. Your own card stays highlighted.
+- Select Descendants on a person’s card to follow their branch. Whole tree includes every branch. Drag the chart to move around, or search for a person by name.
+- Back restores the previous position, zoom and collapsed branches. Centre on me takes you home.
 - Use search to find a first name and family name without the father's name. English spelling variants and Arabic names with optional marks work too. Add a nickname or other spelling in Edit.
 - In Relationship finder, choose From and To. The chart shows their connection alone. On a phone, tap Show on the chart, then use the step button. On desktop, choose Show in family tree for the wider view.
 - Add a sibling through one or both shared parents. Use Already in the tree for an existing person. When you add a child or sibling, Add another starts the next entry.

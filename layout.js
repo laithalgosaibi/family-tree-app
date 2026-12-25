@@ -11,10 +11,10 @@
 //    without any boxes overlapping.
 
 export const BOX_W = 150;
-export const BOX_H = 56;
+export const BOX_H = 80;
 const SPOUSE_GAP = 30; // between husband and wife
 const BLOCK_GAP = 40; // between families in the same row
-const ROW_GAP = 80; // between rows, where the lines run
+const ROW_GAP = 68; // between rows, where the lines run
 const ROW_H = BOX_H + ROW_GAP;
 const PART_GAP = 200; // between parts of the tree that are not connected yet
 
