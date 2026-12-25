@@ -736,17 +736,30 @@ function showForm(kind, anchorId) {
       rows.push(h("p", { class: "hint" }, "Type their name to find them. Cousins and other relatives can be picked too."));
     } else {
       const found = findPeople(data, query);
-      const ids = [...found.named, ...found.other].flatMap((e) => (e.same ? e.items : [e])).map((e) => e.id)
-        // Not anyone who can't be their spouse: their own parent, child or grandchild.
-        .filter((x) => x !== anchor.id && !store.checkSpouseLink(anchor.id, x));
+      const all = [...found.named, ...found.other].flatMap((e) => (e.same ? e.items : [e])).map((e) => e.id)
+        .filter((x) => x !== anchor.id);
+      // Not anyone who can't be their spouse: someone they are already married to,
+      // or their own parent, child or grandchild. Say why instead of hiding them silently.
+      const ids = all.filter((x) => !store.checkSpouseLink(anchor.id, x));
+      const blocked = all.filter((x) => store.checkSpouseLink(anchor.id, x));
       // Husbands for a woman, wives for a man, first.
       const fits = (x) => !anchor.gender || !data.people[x].gender || data.people[x].gender !== anchor.gender;
       ids.sort((a, b) => fits(b) - fits(a));
-      if (!ids.length) rows.push(h("p", { class: "hint" }, `No one in the tree is called “${query}”.`));
+      if (!all.length) rows.push(h("p", { class: "hint" }, `No one in the tree is called “${query}”.`));
+      for (const x of blocked.slice(0, 3)) rows.push(h("p", { class: "hint" }, whyNotSpouse(data, x)));
       for (const x of ids.slice(0, 12)) rows.push(pickRow(data, x));
     }
     pickList.replaceChildren(...rows);
     drawPickChanges(data);
+  }
+
+  // "Omar Ali Hassan is already Mona’s husband." or why they can’t marry.
+  function whyNotSpouse(data, x) {
+    const o = data.people[x];
+    if (store.spousesOf(anchor.id).some((s) => s.id === x))
+      return `${store.fullName(o)} is already ${anchor.first}’s ${store.spouseWord(anchor.id, x).toLowerCase()}.`;
+    const rel = relationship(data, anchor.id, x);
+    return `${store.fullName(o)} is ${anchor.first}’s ${rel.words}, so they can’t be married.`;
   }
 
   function pickRow(data, x) {
