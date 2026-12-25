@@ -22,6 +22,9 @@ function save() {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify([...folded])); } catch { /* not important enough to stop the app */ }
 }
 
+export function snapshot() { return [...folded]; }
+export function restore(ids) { folded = new Set(ids); save(); }
+
 export function isFolded(id) {
   return folded.has(id);
 }

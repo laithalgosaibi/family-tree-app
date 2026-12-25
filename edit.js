@@ -3,7 +3,7 @@
 // Nothing is changed until Save is pressed, and every change can be undone.
 
 import * as store from "./store.js";
-import { h, openSheet, closeSheet, makeSegment, askToConfirm, trashIcon } from "./ui.js";
+import { h, openSheet, closeSheet, sheetDismiss, makeSegment, askToConfirm, trashIcon } from "./ui.js";
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -56,6 +56,7 @@ export function showEdit(id) {
   const first = field("first", "First name", p.first);
   const father = field("father", "Father’s name", p.father);
   const family = field("family", "Family name", p.family);
+  const nickname = field("nickname","Nickname or other spelling (optional)",p.nickname || "");
   const genderSeg = makeSegment(isMe ? "Are you" : "Male or female", [["m", "Male"], ["f", "Female"]], gender,
     (v) => { gender = v; update(); });
 
@@ -109,12 +110,15 @@ export function showEdit(id) {
     saveBtn.disabled = !first.input.value.trim();
   }
 
-  function save() {
+  async function save() {
     error.textContent = "";
     const oldName = store.fullName(p);
+    const draft = {first:first.input.value, father:father.input.value, family:family.input.value};
+    if (store.fullName(draft) !== oldName && store.findMatches(draft).some(person=>person.id !== id) &&
+        !window.confirm("Another record has this name. Save as a different person?")) return;
     try {
-      store.change(() => {
-        store.updatePerson(id, { first: first.input.value, father: father.input.value, family: family.input.value, gender });
+      await store.change(() => {
+        store.updatePerson(id, { first: first.input.value, father: father.input.value, family: family.input.value, nickname:nickname.input.value, gender });
         for (const key of removed) {
           const [kind, other] = key.split(":");
           if (kind === "parent") store.unlinkParent(other, id);
@@ -138,7 +142,7 @@ export function showEdit(id) {
   }
 
   const form = h("form", { id: "edit-form", class: "person-form" },
-    first.el, father.el, family.el, genderSeg, error);
+    first.el, father.el, family.el, nickname.el, genderSeg, error);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     if (!saveBtn.disabled) save();
@@ -146,7 +150,7 @@ export function showEdit(id) {
 
   openSheet(h("div", {},
     h("div", { class: "form-bar" },
-      h("button", { type: "button", class: "text-btn plain", onclick: closeSheet }, "Cancel"),
+      h("button", { type: "button", class: "text-btn plain", onclick: sheetDismiss }, "Cancel"),
       h("h2", { class: "form-title" }, "Edit person"),
       saveBtn),
     form,
@@ -193,9 +197,9 @@ export function confirmDelete(id) {
       closeSheet();
       store.change(() => store.deletePerson(id), {
         message: `${name} was deleted.`,
-        offerUndo: true, // only deleting shows the Undo message
+        offerUndo: true,
         detail: total ? `${His} ${plural(total, "link", "links")} went with ${him}.` : null,
-      });
+      }).catch(err => window.alert(err.message));
     },
   });
 }

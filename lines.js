@@ -14,6 +14,7 @@ const STORAGE_KEY = "familyTree.view.v1";
 const COL = BOX_W + 90; // from one generation to the next
 const STACK_GAP = 12; // between a person and the husband or wife under them
 const GAP = 28; // between families, room for the − button too
+export const CLOSE = "immediate";
 export const WHOLE = "all"; // the old chart: everyone at once
 
 // ---- Which line is showing (this device only) ----
@@ -69,7 +70,9 @@ export function lineFor(data, id, ix = index(data)) {
     if (!ps.length) break;
     cur = ps.find((p) => isMale(data, p)) || ps.find((p) => !isFemale(data, p)) || ps[0];
   }
-  return topOfCouple(data, cur, ix);
+  const top = topOfCouple(data, cur, ix);
+  // A child's only recorded parent may have other children from a different union.
+  return top === cur || membersOf(data, top, ix).all.has(id) ? top : cur;
 }
 
 function topOfCouple(data, id, ix) {
@@ -96,8 +99,16 @@ export function membersOf(data, root, ix = index(data)) {
 }
 
 // The family data cut down to one family line, ready for fold.js and the layout.
+export function immediate(data) {
+  const ix = index(data), id = data.meId;
+  if (!data.people[id]) return new Set();
+  const parents = ix.parentsOf(id);
+  return new Set([id, ...parents, ...parents.flatMap(ix.childrenOf), ...ix.childrenOf(id),
+    ...ix.spousesOf(id).map(s => s.id)]);
+}
+
 export function lineData(data, root) {
-  const { all } = membersOf(data, root);
+  const all = root === CLOSE ? immediate(data) : membersOf(data, root).all;
   const people = {};
   for (const id of all) people[id] = data.people[id];
   return {
@@ -110,7 +121,7 @@ export function lineData(data, root) {
 
 // Is this person in that family line (by blood or by marriage)?
 export function inLine(data, root, id) {
-  return membersOf(data, root).all.has(id);
+  return (root === CLOSE ? immediate(data) : membersOf(data, root).all).has(id);
 }
 
 // Someone who married into this line and has a family line of their own to see.
@@ -155,7 +166,8 @@ export function allLines(data, keep = []) {
   const all = [];
   for (const id of Object.keys(data.people)) {
     if (ix.parentsOf(id).length || !ix.childrenOf(id).length) continue;
-    if (topOfCouple(data, id, ix) !== id) continue; // the couple is listed under the husband
+    const couple = topOfCouple(data, id, ix);
+    if (couple !== id && ix.childrenOf(id).every(c => ix.childrenOf(couple).includes(c))) continue; // the couple is listed under the husband
     all.push({ id, members: membersOf(data, id, ix).all });
   }
   all.sort((a, b) => b.members.size - a.members.size);

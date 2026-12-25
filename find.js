@@ -8,7 +8,7 @@ export const fullName = (p) => [p.first, p.father, p.family].filter(Boolean).joi
 
 // "Al-Hasan’s" becomes "al hasans": small letters, no accents, no apostrophes, dashes become spaces.
 export function norm(text = "") {
-  return text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
+  return text.normalize("NFD").replace(/[\p{M}ـ]/gu, "").replace(/ٱ/g,"ا").toLowerCase()
     .replace(/[’'`ʼ]/g, "")
     .replace(/[^a-z0-9؀-ۿ]+/g, " ")
     .trim();
@@ -70,6 +70,11 @@ export function matchPerson(p, query) {
     if (!best || spelled.length < best.spelled.length
       || (spelled.length === best.spelled.length && found.part < best.part)) best = found;
   }
+  // A family search often omits the father's name.
+  if (p.father && typed.length > 1 && (!best || best.part !== 0)) {
+    const shorter = matchPerson({...p,father:""},query);
+    if (shorter?.part === 0) return shorter;
+  }
   if (best) return best;
 
   // Spaces typed differently: "Algosaibi" finds "Al Gosaibi" and the other way round.
@@ -92,13 +97,17 @@ export function search(data, query) {
   const named = [];
   const other = [];
   for (const p of Object.values(data.people)) {
-    const m = matchPerson(p, query);
+    let m = matchPerson(p, query);
+    if (!m && p.nickname) {
+      m = matchPerson({...p,first:p.nickname}, query);
+      if (m) m.spelled = [p.nickname];
+    }
     if (!m) continue;
     const rel = relationship(data, data.meId, p.id);
     (m.part === 0 ? named : other).push({ id: p.id, person: p, spelled: m.spelled, rel });
   }
   const distance = (x) => (x.rel.kind === "none" ? 1e6 : x.rel.path.length);
-  const order = (a, b) => distance(a) - distance(b) || fullName(a.person).localeCompare(fullName(b.person));
+  const order = (a, b) => a.spelled.length - b.spelled.length || distance(a) - distance(b) || fullName(a.person).localeCompare(fullName(b.person));
   return { named: cluster(named.sort(order)), other: cluster(other.sort(order)), count: named.length + other.length };
 }
 

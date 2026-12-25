@@ -10,6 +10,7 @@
 //            It can be set or changed from anyone's card.
 // Every other relationship (sibling, cousin, uncle) is worked out from these.
 
+import { norm } from "./find.js";
 import { homeId } from "./layout.js";
 
 const STORAGE_KEY = "familyTree.v1";
@@ -18,24 +19,51 @@ function emptyTree() {
   return { version: 1, people: {}, parents: [], spouses: [], meId: null };
 }
 
+const RECOVERY_KEY = "familyTree.beforeImport.v1";
+let persisted;
+let readError = false;
 let tree = load();
 const listeners = new Set();
 
 function load() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return emptyTree();
-    const data = JSON.parse(raw);
+    persisted = localStorage.getItem(STORAGE_KEY);
+    if (persisted === null) return emptyTree();
+    const data = JSON.parse(persisted);
+    if (!data?.people || !Array.isArray(data.parents) || !Array.isArray(data.spouses)) throw Error();
     return { ...emptyTree(), ...data };
   } catch {
+    readError = true;
     return emptyTree();
   }
 }
 
-function save() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(tree));
-  countChange();
+export function stale() {
+  try { return readError || localStorage.getItem(STORAGE_KEY) !== persisted; }
+  catch { return true; }
+}
+
+// The lock covers the check and the write. A tab with an old copy must never
+// overwrite a newer save, including an import or undo in another tab.
+function exclusive(fn) {
+  const run = () => {
+    if (readError) throw Error("Cannot read the saved tree. Keep the original browser data and check your backups.");
+    if (stale()) throw Error("Another tab changed the tree. Copy any new text, then reload before you try again.");
+    return fn();
+  };
+  return navigator.locks?.request ? navigator.locks.request(STORAGE_KEY, run) : Promise.resolve().then(run);
+}
+
+function write(next, key = STORAGE_KEY) {
+  const raw = JSON.stringify(next);
+  try { localStorage.setItem(key, raw); }
+  catch { throw Error("Could not save. Check the space and storage permissions on this device. The current tree is unchanged."); }
+  if (key === STORAGE_KEY) persisted = raw;
+}
+
+function notify(note) {
   listeners.forEach((fn) => fn());
+  historyListeners.forEach((fn) => fn(note));
 }
 
 export function onChange(fn) {
@@ -122,10 +150,10 @@ export function spouseWord(id, otherId) {
 
 // People whose name matches what is being typed, so a copy is not added by mistake.
 export function findMatches({ first, father, family }) {
-  const same = (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase();
-  if (!clean(first) || !clean(family)) return [];
+  const same = (a, b) => norm(clean(a)) === norm(clean(b));
+  if (!clean(first)) return [];
   return allPeople().filter((p) =>
-    same(p.first, first) && same(p.family, family) && (!clean(father) || same(p.father, father)));
+    same(p.first, first) && same(p.family, family) && (!clean(father) || !p.father || same(p.father, father)));
 }
 
 export function fullName(p) {
@@ -160,35 +188,48 @@ export function lineageLabel(p) {
 // ---- Rules for links ----
 
 // True if `ancestorId` is `id` or appears above `id` in the tree.
-function isAncestorOrSelf(ancestorId, id, seen = new Set()) {
-  if (ancestorId === id) return true;
-  if (seen.has(id)) return false;
-  seen.add(id);
-  return parentsOf(id).some((p) => isAncestorOrSelf(ancestorId, p.id, seen));
+// Apply the same checks to a draft, an imported file and the active tree.
+function ancestors(data, id) {
+  const seen = new Set(), todo = [id];
+  while (todo.length) {
+    const cur = todo.pop();
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    for (const l of data.parents) if (l.child === cur) todo.push(l.parent);
+  }
+  return seen;
 }
 
-// Returns a short reason why the link is not allowed, or null if it is fine.
-export function checkParentLink(parentId, childId) {
-  if (parentId === childId) return "A person cannot be their own parent.";
-  if (tree.parents.some((l) => l.parent === parentId && l.child === childId))
-    return "They are already linked as parent and child.";
-  if (parentsOf(childId).length >= 2) return "This person already has two parents.";
-  if (isAncestorOrSelf(childId, parentId))
-    return "That would make someone their own ancestor.";
-  if (spousesOf(childId).some((s) => s.id === parentId))
-    return "They are already linked as spouses.";
+function parentProblem(data, parent, child) {
+  if (parent === child) return "A person cannot be their own parent.";
+  const ps = data.parents.filter(l => l.child === child);
+  if (ps.some(l => l.parent === parent)) return "They are already linked as parent and child.";
+  if (ps.length >= 2) return "This person already has two parents.";
+  const above = ancestors(data,parent);
+  if (above.has(child)) return "That would make someone their own ancestor.";
+  // New conflicts must cross this link. Avoid scanning the entire family
+  // again for every existing marriage on each search result.
+  const siblings = data.parents.filter(l=>l.parent===parent).map(l=>l.child);
+  for (const {a,b} of data.spouses) {
+    if ((a === child && siblings.includes(b)) || (b === child && siblings.includes(a)))
+      return "This link would make spouses siblings.";
+    if ((above.has(a) && ancestors(data,b).has(child)) || (above.has(b) && ancestors(data,a).has(child)))
+      return "This link would make a spouse a direct ancestor.";
+  }
   return null;
 }
 
-export function checkSpouseLink(aId, bId) {
-  if (aId === bId) return "A person cannot be their own spouse.";
-  if (spousesOf(aId).some((s) => s.id === bId)) return "They are already linked as spouses.";
-  if (isAncestorOrSelf(aId, bId) || isAncestorOrSelf(bId, aId))
-    return "A parent and child cannot be linked as spouses.";
+function spouseProblem(data, a, b, existing = false) {
+  if (a === b) return "A person cannot be their own spouse.";
+  if (!existing && data.spouses.some(l => isCouple(l,a,b))) return "They are already linked as spouses.";
+  const ps = new Set(data.parents.filter(l => l.child === a).map(l => l.parent));
+  if (data.parents.some(l => l.child === b && ps.has(l.parent))) return "Siblings cannot be linked as spouses.";
+  if (ancestors(data,a).has(b) || ancestors(data,b).has(a)) return "A person cannot marry a direct ancestor or descendant.";
   return null;
 }
 
-// ---- Changing ----
+export const checkParentLink = (p,c) => parentProblem(tree,p,c);
+export const checkSpouseLink = (a,b) => spouseProblem(tree,a,b);
 
 export function addPerson({ first, father, family, gender }) {
   const person = {
@@ -223,10 +264,14 @@ export function linkSpouse(aId, bId, former = false) {
 
 // ---- Fixing mistakes ----
 
-export function updatePerson(id, { first, father, family, gender }) {
+export function updatePerson(id, { first, father, family, gender, nickname }) {
   const p = tree.people[id];
   if (!p) throw new Error("This person is no longer in the tree.");
   if (!clean(first)) throw new Error("First name is needed.");
+  if (nickname !== undefined) {
+    if (clean(nickname)) p.nickname = clean(nickname);
+    else delete p.nickname;
+  }
   p.first = clean(first);
   p.father = clean(father);
   p.family = clean(family);
@@ -298,25 +343,25 @@ export function deletePerson(id) {
 // `note` says what changed, for the undo message: { message, detail },
 // or a function that gets what `fn` returned and gives that back.
 export function change(fn, note) {
-  const before = JSON.stringify(tree);
-  try {
-    const result = fn();
-    if (JSON.stringify(tree) === before) return result; // nothing actually changed
-    const words = (typeof note === "function" ? note(result) : note) || { message: "Change saved." };
+  return exclusive(() => {
+    const before = JSON.stringify(tree);
+    let result, words;
+    try {
+      result = fn();
+      if (JSON.stringify(tree) === before) return result;
+      words = (typeof note === "function" ? note(result) : note) || { message: "Change saved." };
+      write(tree);
+    } catch (err) {
+      tree = JSON.parse(before);
+      throw err;
+    }
     history.push({ before, note: words });
     if (history.length > MAX_UNDO) history.shift();
-    save();
-    historyListeners.forEach((f) => f(words));
+    countChange();
+    notify(words);
     return result;
-  } catch (err) {
-    tree = JSON.parse(before);
-    throw err;
-  }
+  });
 }
-
-// ---- Undo ----
-// Before each change, a copy of the whole tree is kept here (newest last).
-// Undo puts the newest copy back. The copies are kept only while the app is open.
 
 const MAX_UNDO = 30;
 const history = [];
@@ -334,15 +379,25 @@ export function lastChange() {
 
 // Takes back the last change. Returns the words for it, or null if there was nothing.
 // Undoing counts as a change for the backup reminder, because the tree is different again.
-export function undo() {
-  const last = history.pop();
-  if (!last) return null;
-  tree = JSON.parse(last.before);
-  save();
-  return last.note;
+export function recentChanges() {
+  return history.map((entry) => entry.note).reverse();
 }
 
-// Ask the browser to keep our data even when space is low.
+// Rewind through the selected change, never through an unrelated newer save.
+export function undo(expected = lastChange()) {
+  return exclusive(() => {
+    const i = history.findIndex((entry) => entry.note === expected);
+    if (i < 0) return null;
+    const restored = JSON.parse(history[i].before);
+    write(restored);
+    tree = restored;
+    history.length = i;
+    countChange();
+    notify(null);
+    return expected;
+  });
+}
+
 export function askToKeepData() {
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().catch(() => {});
@@ -437,36 +492,108 @@ export function readFile(text) {
     throw new Error("This backup was made by a newer version of the app. Reload the app and try again.");
 
   const src = data.tree;
+  if (!src.people || Array.isArray(src.people) || typeof src.people !== "object" ||
+      !Array.isArray(src.parents) || !Array.isArray(src.spouses))
+    throw Error("The file lacks a valid list of people, parents or spouses.");
   const people = {};
-  for (const [id, p] of Object.entries(src.people || {})) {
-    if (!p || typeof p !== "object" || typeof p.first !== "string" || !p.first.trim()) continue;
-    people[id] = {
-      id,
-      first: clean(p.first),
-      father: clean(typeof p.father === "string" ? p.father : ""),
-      family: clean(typeof p.family === "string" ? p.family : ""),
-      gender: p.gender === "m" || p.gender === "f" ? p.gender : null,
-    };
+  for (const [id, p] of Object.entries(src.people)) {
+    if (!id || id in Object.prototype || ["all","immediate","new-person"].includes(id) || !p || (p.id != null && p.id !== id) ||
+        typeof p.first !== "string" || !p.first.trim() ||
+        [p.father,p.family,p.nickname].some(v => v != null && typeof v !== "string") ||
+        ![undefined,null,"m","f"].includes(p.gender)) throw Error("Invalid name or record for person " + id + ".");
+    people[id] = { id, ...(p.nickname ? {nickname:clean(p.nickname)} : {}), first: clean(p.first), father: clean(p.father), family: clean(p.family), gender: p.gender || null };
   }
-  const known = (id) => typeof id === "string" && !!people[id];
-  const parents = (Array.isArray(src.parents) ? src.parents : [])
-    .filter((l) => l && known(l.parent) && known(l.child) && l.parent !== l.child)
-    .map((l) => ({ parent: l.parent, child: l.child }));
-  const spouses = (Array.isArray(src.spouses) ? src.spouses : [])
-    .filter((l) => l && known(l.a) && known(l.b) && l.a !== l.b)
-    .map((l) => ({ a: l.a, b: l.b, former: !!l.former }));
-  const safe = { version: 1, people, parents, spouses, meId: known(src.meId) ? src.meId : null };
-
+  const known = id => typeof id === "string" && Object.hasOwn(people,id);
+  if (src.meId != null && !known(src.meId)) throw Error("The person marked as you is missing.");
+  const parents = [], spouses = [];
+  const safe = { version: 1, people, parents, spouses, meId: src.meId ?? null };
+  for (const l of src.parents) {
+    if (!known(l?.parent) || !known(l?.child)) throw Error("A parent link refers to a missing person.");
+    const why = parentProblem(safe, l.parent, l.child);
+    if (why) throw Error(fullName(people[l.child]) + ": " + why);
+    parents.push({parent:l.parent, child:l.child});
+  }
+  for (const l of src.spouses) {
+    if (!known(l?.a) || !known(l?.b) || (l.former != null && typeof l.former !== "boolean"))
+      throw Error("A marriage has an invalid status or a missing person.");
+    const why = spouseProblem(safe,l.a,l.b);
+    if (why) throw Error(fullName(people[l.a]) + " and " + fullName(people[l.b]) + ": " + why);
+    spouses.push({a:l.a,b:l.b,former:!!l.former});
+  }
   const count = Object.keys(people).length;
   if (!count) throw new Error("This backup has nobody in it, so there is nothing to import.");
   return { tree: safe, exportedAt: data.exportedAt || null, device: data.device || null, count };
 }
 
-// Swaps the tree on this device for the one from a file. Everything here before is replaced.
-export function replaceTree(newTree) {
-  tree = JSON.parse(JSON.stringify(newTree));
-  history.length = 0; // undo cannot reach back past an import
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(tree));
-  markBackedUp(); // the tree now matches a file, so nothing is at risk
-  listeners.forEach((fn) => fn());
+// Build the combined record in isolation. Never discard conflicting facts.
+export function combined(keep, other) {
+  const draft = JSON.parse(JSON.stringify(tree));
+  const a = draft.people[keep], b = draft.people[other];
+  if (!a || !b || keep === other || norm(fullName(a)) !== norm(fullName(b)))
+    throw Error("Choose two matching records.");
+  for (const key of ["first","father","family","gender","nickname"]) {
+    if (a[key] && b[key] && a[key] !== b[key]) throw Error("The records disagree. Check the " + key + " field first.");
+    if (!a[key] && b[key]) a[key] = b[key];
+  }
+  delete draft.people[other];
+  const redirect = id => id === other ? keep : id;
+  draft.meId = redirect(draft.meId);
+  const parents = new Map(), spouses = new Map();
+  for (const link of draft.parents) {
+    const pair = {parent:redirect(link.parent),child:redirect(link.child)};
+    parents.set(JSON.stringify(pair),pair);
+  }
+  for (const l of draft.spouses) {
+    const x = redirect(l.a), y = redirect(l.b);
+    const key = JSON.stringify([x,y].sort());
+    if (spouses.has(key) && spouses.get(key).former !== !!l.former)
+      throw Error("The marriage status differs. Check both records first.");
+    spouses.set(key,{a:x,b:y,former:!!l.former});
+  }
+  draft.parents = [...parents.values()];
+  draft.spouses = [...spouses.values()];
+  return readFile(JSON.stringify({kind:FILE_KIND,format:1,tree:draft})).tree;
+}
+
+export function mergePeople(keep,other) {
+  return change(()=>{tree = combined(keep,other);},
+    {message:"Combined two records for " + fullName(tree.people[keep]) + "."});
+}
+
+export function checkTree() {
+  const byName = new Map(), missing = [];
+  for (const p of allPeople()) {
+    const key = norm(fullName(p));
+    if (!byName.has(key)) byName.set(key,[]);
+    byName.get(key).push(p);
+    if (parentsOf(p.id).length === 1) missing.push(p);
+  }
+  let issue = "";
+  try { readFile(exportText()); } catch(e) { issue = e.message; }
+  return { duplicates:[...byName.values()].filter(group=>group.length > 1), missing, issue };
+}
+
+export function recovery() {
+  try {
+    const raw = localStorage.getItem(RECOVERY_KEY);
+    return raw ? readFile(raw) : null;
+  } catch { return null; }
+}
+
+export function replaceTree(newTree, restoring = false) {
+  return exclusive(() => {
+    const next = JSON.parse(JSON.stringify(newTree));
+    if (hasPeople()) {
+      const snapshot = exportText("this device");
+      try { readFile(snapshot); }
+      catch (e) { throw Error("Fix the current tree before replacing it. " + e.message); }
+      write(JSON.parse(snapshot), RECOVERY_KEY);
+    }
+    write(next);
+    tree = next;
+    history.length = 0;
+    if (restoring) countChange();
+    else markBackedUp();
+    notify(null);
+  });
 }

@@ -26,6 +26,7 @@ const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 let panel = null;
 let hooks = null; // { chart(), reveal(ids), onClose() }
+let previous = null;
 let state = null; // { from, to, picking: null | "from" | "to", query, mini, next, chosen }
 // next: which box the next click on the chart fills ("from" first, then "to").
 // chosen: the box the person clicked themselves, which a chart click then fills instead.
@@ -47,6 +48,7 @@ export const isOpen = () => !!state;
 // Opens the finder. With no `to`, it starts by asking who to compare with.
 export function open({ from, to } = {}) {
   if (!store.hasPeople()) return;
+  previous = hooks.chart().snapshot();
   const me = store.getMe()?.id;
   if (!me && !from && to) [from, to] = [to, null]; // nobody is you: the open card's person starts in From
   from = from && store.getPerson(from) ? from : me || null;
@@ -66,6 +68,8 @@ export function close() {
   document.body.classList.remove("finder-on");
   panel.classList.remove("finder", "full", "mini");
   hooks.chart()?.setPair(null);
+  if (previous && hooks.chart()) hooks.restore(previous);
+  previous = null;
 }
 
 // The tree changed (an edit, undo or import): draw again, dropping anyone who was deleted.
@@ -73,17 +77,16 @@ export function refresh() {
   if (!state) return;
   if (!store.getPerson(state.from)) state.from = store.getMe()?.id;
   if (state.to && !store.getPerson(state.to)) state.to = null;
+  if (!state.from || !state.to) state.mini = false;
   if (!state.from && !store.hasPeople()) return hooks.onClose();
   draw();
   follow({ move: false });
 }
 
-// Mac: a box on the chart was clicked. The first click sets From and the next one
-// sets To, so two quick clicks compare two people; a third click starts again.
-// If a box was clicked first, the click fills that box. ⌥-click always sets From.
+// Chart clicks fill the active slot. Option-click starts with a new From person.
 export function pickFromChart(id, alt) {
   if (!state) return;
-  const slot = alt ? "from" : state.chosen || state.next;
+  const slot = alt ? "from" : state.chosen || state.picking || state.next;
   if (slot === "from" && !state.chosen) {
     // A new pair: this person is From and To waits for the next click.
     state.from = id;
@@ -106,6 +109,7 @@ export function pickFromChart(id, alt) {
 function set(slot, id) {
   const other = slot === "from" ? state.to : state.from;
   // Picking the person already in the other slot swaps them round.
+  if (id === other && (!state.to || !state.from)) return;
   if (id === other) {
     [state.from, state.to] = [state.to || state.from, state.from];
   } else {
@@ -131,14 +135,23 @@ function follow({ move = true } = {}) {
   const chart = hooks.chart();
   if (!chart || !state) return;
   const { from, to } = state;
-  if (!from || !to || from === to) return chart.setPair(null);
+  if (!from || !to || from === to) {
+    const leavingPath = document.body.classList.contains("route-view");
+    chart.setPair(null);
+    if (leavingPath && previous) hooks.restore(previous);
+    return;
+  }
   const rel = relationship(store.getData(), from, to);
   const ids = rel.path.length ? rel.path : [from, to];
-  hooks.reveal(ids);
-  chart.setPair(from, to);
+  const compact = rel.path.length && !state.fullTree;
+  if (!compact) hooks.reveal(ids);
+  chart.setPair(from, to, compact ? ids : null);
   if (move && (wide.matches || state.mini)) {
     // Wait a moment so the panel has its final size before fitting the chart around it.
-    requestAnimationFrame(() => chart.fitTo(ids));
+    requestAnimationFrame(() => {
+      if (state?.from === from && state.to === to)
+        chart.fitTo(ids, {floor:compact ? 0.72 : 0.25,focus:from});
+    });
   }
 }
 
@@ -206,7 +219,7 @@ function pairCard(data) {
       h("span", { class: "pair-rule", "aria-hidden": "true" }),
       slot("to", state.to),
       h("button", { type: "button", class: "swap", "aria-label": "Swap From and To", disabled: !state.to || !state.from, onclick: swap }, swapIcon())),
-    wide.matches && mouse.matches && h("p", { class: "pair-hint" }, "Click one person on the chart for From, then another for To."));
+    wide.matches && mouse.matches && h("p", { class: "pair-hint" }, "Select From or To, then choose a person on the chart."));
 }
 
 // ---- Choosing someone by name ----
@@ -272,13 +285,15 @@ function results(data) {
     return [h("p", { class: "search-empty" }, "Type a first name, father’s name or family name."), ...quick];
   }
   const found = search(data, query);
-  const ids = [...found.named, ...found.other].flatMap((e) => (e.same ? e.items : [e])).map((e) => e.id);
+  const other = state.picking === "from" ? state.to : state.from;
+  const ids = [...found.named, ...found.other].flatMap((e) => (e.same ? e.items : [e])).map((e) => e.id).filter(id=>id !== other);
+  if (found.count && !ids.length) return [h("p",{class:"hint"},"Already selected. Choose a different person.")];
   if (!ids.length) {
     return [h("div", { class: "search-empty" },
       h("p", {}, `No one in the tree is called “${query}”.`),
       h("p", { class: "hint" }, "Try fewer letters, or another way of spelling it."))];
   }
-  return [kicker(ids.length === 1 ? "1 match" : `${ids.length} matches`), ...ids.map((id) => row(id))];
+  return [kicker(ids.length === 1 ? "1 match" : `${ids.length} matches`), ...ids.map((id) => row(id, store.parentsLabel(data.people[id], {full:true}) || "Parents not added yet"))];
 }
 
 // ---- The answer ----
@@ -324,6 +339,9 @@ function answer(data) {
       h("p", { class: "finder-back" }, backLine),
       side && h("p", { class: "person-side" }, side),
       also.map((t) => h("p", { class: "person-side" }, t))),
+    wide.matches && h("button",{type:"button",class:"text-btn",onclick:()=>{
+      state.fullTree = !state.fullTree; draw(); follow();
+    }},state.fullTree ? "Show connection only" : "Show in family tree"),
     chain(data, rel),
     !wide.matches && h("button", { type: "button", class: "btn small with-icon finder-show", onclick: showOnChart },
       targetIcon(), "Show on the chart"));
@@ -411,8 +429,16 @@ function drawMini(data) {
   const pTo = data.people[to];
   const words = rel.kind === "none" ? "Not connected yet"
     : `${to === data.meId ? "You are" : pTo.first + " is"} ${whose(data, from)} ${rel.words}`;
+  const ids = rel.path;
+  let position = 0;
+  const step = h("button",{class:"text-btn",onclick:()=>{
+    position = (position+1)%ids.length;
+    hooks.chart().centreOn(ids[position]);
+    step.textContent = (position+1) + " of " + ids.length + " ›";
+  }}, "1 of " + ids.length + " ›");
   panel.replaceChildren(
     h("div", { class: "mini-bar" },
+      ids.length > 1 && step,
       h("button", { type: "button", class: "mini-text", onclick: backToAnswer },
         kicker("Relationship"),
         h("span", { class: "mini-words" }, words)),

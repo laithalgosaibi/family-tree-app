@@ -22,7 +22,18 @@ export function h(tag, attrs = {}, ...children) {
 
 export const kicker = (text) => h("p", { class: "kicker" }, text);
 
+let dirty = false;
+sheet.addEventListener("input", e => { if (e.target.type !== "search") dirty = true; });
+sheet.addEventListener("click", e => {
+  if (e.target.closest(".seg,.link-pick,.link-actions button")) dirty = true;
+});
+export function sheetDismiss() {
+  if (!dirty || window.confirm("Discard your unfinished changes?")) closeSheet();
+}
+sheet.addEventListener("cancel", e => { e.preventDefault(); sheetDismiss(); });
+
 export function openSheet(content) {
+  dirty = false;
   sheetBody.replaceChildren(h("div", { class: "grabber", "aria-hidden": "true" }), content);
   if (!sheet.open) sheet.showModal();
   sheetBody.scrollTop = 0;
@@ -33,7 +44,7 @@ export function closeSheet() {
 }
 
 sheet.addEventListener("click", (e) => {
-  if (e.target === sheet) closeSheet(); // tap outside the card closes it
+  if (e.target === sheet) sheetDismiss(); // tap outside the card closes it
 });
 
 // A small drawing made of lines, used on buttons. `paths` is SVG path data.

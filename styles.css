@@ -1332,3 +1332,35 @@ body.chart-mode .top { z-index: 10; }
   color: var(--muted);
 }
 
+
+/* Review controls use the existing light and dark theme. */
+.toast-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; }
+.toast-actions .text-btn { font-size:15px; padding:6px 0; }
+.add-sibling { width:100%; text-align:center; margin-top:4px; }
+.view-back { flex:none; padding:6px 8px; font-size:16px; }
+.form-bar .btn { max-width:36vw; overflow:hidden; text-overflow:ellipsis; }
+.dup-actions { flex-wrap:wrap; gap:8px; }
+.route-view .chart-top, .route-view .centre { display:none; }
+.chart-top { max-width:calc(100% - 40px - var(--panel-w,0px)); }
+#storage-notice { display:flex; justify-content:center; gap:12px; align-items:center; padding:8px; }
+@media (max-width:699px) {
+  .chart-top { max-width:calc(100% - 24px); }
+  .chart-controls { flex-direction:row; right:12px; bottom:calc(10px + var(--panel-h,0px) + env(safe-area-inset-bottom)); }
+  .zoom-group { flex-direction:row; }
+  .zoom-group .ctrl.zoom-out { border:0; }
+  .ctrl + .ctrl, .zoom-group + .ctrl { border-top:0; border-left:1px solid var(--line); }
+  .toast { display:block; bottom:calc(64px + var(--panel-h,0px) + env(safe-area-inset-bottom)); padding:8px 12px; }
+  .toast-actions { justify-content:space-between; }
+  .toast-actions .btn { margin-left:auto; }
+  .fold { min-width:24px; height:24px; border-radius:14px; font-size:16px; }
+  .fold::before { inset:-14px; }
+  .panel .actions { gap:4px; }
+  .panel .action { padding:4px; }
+}
+.review-person { display:flex; gap:12px; align-items:start; margin-bottom:8px; }
+.review-person input { flex:none; width:20px; height:20px; margin-top:10px; accent-color:var(--gold); }
+.review-names { display:flex; flex-direction:column; align-items:flex-start; }
+.review-person .text-btn, .review-names .text-btn { text-align:left; overflow-wrap:anywhere; }
+#sheet-body .dup + .dup { margin-top:12px; }
+.link-summary { margin:0; overflow-wrap:anywhere; }
+#sheet-body .form-bar { position:sticky; top:-8px; z-index:2; background:var(--surface); padding:8px 0; }

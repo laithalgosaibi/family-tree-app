@@ -21,7 +21,9 @@ let afterImport = () => {};
 let openFinder = () => {};
 let startBranch = () => {};
 
-export function init({ onImported, onFinder, onBranch }) {
+let visit;
+export function init({ onImported, onFinder, onBranch, onVisit }) {
+  visit = onVisit;
   afterImport = onImported;
   openFinder = onFinder;
   startBranch = onBranch;
@@ -69,6 +71,7 @@ function lastBackupText() {
 export function showMenu() {
   const hasTree = store.hasPeople();
   const last = store.lastChange();
+  const previous = store.recovery();
   const item = (title, sub, onclick, disabled) =>
     h("li", {},
       h("button", { class: "row", onclick, disabled },
@@ -83,7 +86,9 @@ export function showMenu() {
       h("span", {})),
     h("ul", { class: "rows menu-undo" },
       item("Undo last change", last ? last.message : "Nothing to undo yet",
-        () => { closeSheet(); undoLast(); }, !last),
+        () => { closeSheet(); undoLast(last); }, !last),
+      item("Check tree", "Possible duplicates, missing parents and family links", checkTree, !hasTree),
+      item("Recent changes", "Review or undo changes from this session", showHistory, !last),
       item("Start a separate branch", "A family you know but can’t place in your tree yet",
         () => { closeSheet(); setTimeout(startBranch, 50); }, !hasTree),
       item("Relationship finder", "Pick any two people to see how they are related",
@@ -92,10 +97,70 @@ export function showMenu() {
     hasTree && h("p", { class: "context" }, lastBackupText()),
     h("ul", { class: "rows" },
       item("Export a backup", "Save the whole tree to a file", showExport, !hasTree),
+      previous && item("Restore previous tree", people(previous.count) + " saved before import", () => showImportConfirm("Previous tree", previous, true)),
       item("Import a file", "Open a .family backup from this app", pickFile))));
 }
 
 // ---- Export ----
+
+function checkTree() {
+  const {duplicates, missing, issue} = store.checkTree();
+  const openPerson = p => {
+    closeSheet();
+    visit(p.id);
+  };
+  const row = p => h("button",{class:"text-btn",onclick:()=>openPerson(p)},store.fullName(p));
+  const group = people => {
+    const chosen = new Set();
+    const review = h("button",{class:"btn small",disabled:true,onclick:()=>{
+      const [a,b] = [...chosen];
+      try { store.combined(a,b); }
+      catch (e) { return window.alert(e.message); }
+      const name = store.fullName(store.getPerson(a));
+      if (!window.confirm("Combine these two records for " + name + "? All compatible family links will move to one person.")) return;
+      review.disabled = true;
+      store.mergePeople(a,b).then(()=>openPerson(store.getPerson(a))).catch(err=>{
+        review.disabled = false;
+        window.alert(err.message);
+      });
+    }},"Combine selected records");
+    return h("section",{class:"dup"},
+      people.map(p=>{
+        const names = ids=>ids.map(store.fullName).join(", ");
+        const details = [store.parentsLabel(p,{full:true}) || "No parents listed",
+          store.spousesOf(p.id).length && "Spouses: " + names(store.spousesOf(p.id)),
+          store.childrenOf(p.id).length && "Children: " + names(store.childrenOf(p.id))].filter(Boolean);
+        return h("div",{class:"review-person"},
+          h("input",{type:"checkbox","aria-label":"Select " + store.fullName(p),onchange:e=>{
+            if (e.target.checked) chosen.add(p.id); else chosen.delete(p.id);
+            review.disabled = chosen.size !== 2;
+          }}),h("div",{},row(p),h("p",{class:"hint"},details.join(" · "))));
+      }),review);
+  };
+  openSheet(h("div",{},
+    h("button",{class:"text-btn",onclick:showMenu},"Back to menu"),
+    h("h2",{},"Check tree"),
+    issue ? h("p",{class:"error"},issue) : h("p",{class:"hint"},"No conflicting links found."),
+    h("h3",{},"Possible duplicates · " + duplicates.length),
+    duplicates.length > 0 && h("p",{class:"hint"},"Different people can share a name. Only select two records if you know they describe the same person."),
+    duplicates.map(group),
+    h("h3",{},"One parent listed · " + missing.length),
+    h("p",{class:"hint"},"Open a name to add the other parent if known."),
+    h("div",{class:"review-names"},missing.map(row))));
+}
+
+function showHistory() {
+  const rows = store.recentChanges().map((note,i) =>
+    h("li", {}, h("button", {class:"row", onclick:()=>{
+      if (!window.confirm("Undo “" + note.message + "”" + (i ? " and all " + i + " newer changes" : "") + "?")) return;
+      closeSheet();
+      undoLast(note);
+    }},h("span",{class:"row-text"},h("span",{class:"row-name"},note.message),
+      h("span",{class:"row-sub"},i ? "Undo this and " + i + " newer changes" : "Undo last change")))));
+  openSheet(h("div",{},h("button",{class:"text-btn",onclick:showMenu},"Back to menu"),
+    h("h2",{},"Recent changes"),h("p",{class:"hint"},"Last 30 changes in this tab. A reload or import clears this list."),
+    h("ul",{class:"rows"},rows)));
+}
 
 export function showExport() {
   if (!store.hasPeople()) return;
@@ -132,6 +197,7 @@ export function showExport() {
 // Saves the file. On iPhone this opens the share sheet (with "Save to Files");
 // on the Mac it downloads straight to the Downloads folder.
 async function doExport(name, error) {
+  if (store.stale()) return window.alert("Reload this tab before export. The saved tree changed or cannot be read.");
   error.textContent = "";
   const text = store.exportText(deviceName());
   const blob = new Blob([text], { type: "application/json" });
@@ -141,7 +207,7 @@ async function doExport(name, error) {
     if (navigator.canShare({ files: [file] })) {
       try {
         await navigator.share({ files: [file] });
-        return exported(name, true);
+        return exported(name, true, text);
       } catch (err) {
         if (err.name === "AbortError") return; // closed the share sheet without saving
         // Anything else: fall through and download it instead.
@@ -156,30 +222,29 @@ async function doExport(name, error) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    exported(name, false);
+    exported(name, false, text);
   } catch {
     error.textContent = "The file could not be saved. Try again.";
   }
 }
 
-function exported(name, shared) {
-  store.markBackedUp();
-  hideBar();
-  openSheet(h("div", { class: "done" },
-    kicker("Backup saved"),
-    h("h2", { class: "done-title" }, "Your tree is in a file"),
-    h("p", { class: "file-name-text" }, name),
-    h("p", { class: "context" }, shared
-      ? "Keep it somewhere safe, like iCloud Drive. To open the tree on your Mac, use Import a file there."
-      : deviceName() === "iPhone"
-        ? "It is in the Downloads folder of the Files app. To open the tree on your Mac, use Import a file there."
-        : "It is in your Downloads folder. To open the tree on your iPhone, use Import a file there."),
-    h("button", { class: "btn wide", onclick: closeSheet }, "Done")));
+function exported(name, shared, text) {
+  openSheet(h("div", {class:"done"},
+    kicker(shared ? "Share complete" : "Download started"),
+    h("h2",{class:"done-title"},"Check your file"),
+    h("p",{class:"file-name-text"},name),
+    h("p",{class:"context"},"Look for this file in Files or Downloads. Confirm only if it is there."),
+    h("button",{class:"btn wide",onclick:()=>{
+      if (store.stale() || JSON.stringify(JSON.parse(text).tree) !== JSON.stringify(store.getData()))
+        return window.alert("The tree changed. Export the latest version first.");
+      store.markBackedUp();
+      hideBar();
+      closeSheet();
+    }},"I checked the file"),
+    h("button",{class:"text-btn center-btn",onclick:showExport},"Try again"),
+    h("button",{class:"text-btn center-btn",onclick:closeSheet},"Keep reminder")));
 }
 
-// ---- Import ----
-
-// Opens the file picker. On iPhone this shows the Files app.
 export function pickFile() {
   const input = h("input", { type: "file", hidden: true });
   input.addEventListener("change", async () => {
@@ -219,7 +284,7 @@ function showImportError(name, message) {
     h("button", { class: "btn wide", onclick: pickFile }, "Choose another file")));
 }
 
-function showImportConfirm(name, parsed) {
+function showImportConfirm(name, parsed, restoring = false) {
   const hereCount = store.allPeople().length;
   const hasTree = hereCount > 0;
   const info = store.backupInfo();
@@ -227,8 +292,10 @@ function showImportConfirm(name, parsed) {
     parsed.exportedAt && shortDate(parsed.exportedAt),
     people(parsed.count)].filter(Boolean).join(" · ");
 
-  const replace = () => {
-    store.replaceTree(parsed.tree);
+  const replace = async () => {
+    try { await store.replaceTree(parsed.tree, restoring); }
+    catch (e) { window.alert(e.message); return; }
+    hideBar();
     closeSheet();
     afterImport();
   };
@@ -257,8 +324,8 @@ function showImportConfirm(name, parsed) {
         const file = new File([blob], fname, { type: "application/json" });
         if (navigator.canShare({ files: [file] })) {
           await navigator.share({ files: [file] });
-          copyStatus.textContent = "Copy saved. You can now replace your tree.";
-          copyBtn.disabled = true;
+          copyStatus.textContent = "Check the copy in Files before you replace your tree.";
+
           return;
         }
       }
@@ -268,8 +335,8 @@ function showImportConfirm(name, parsed) {
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-      copyStatus.textContent = "Copy saved to Downloads. You can now replace your tree.";
-      copyBtn.disabled = true;
+      copyStatus.textContent = "Download started. Check your copy before you replace your tree.";
+
     } catch (err) {
       if (err.name !== "AbortError") copyStatus.textContent = "The copy could not be saved. Try again.";
     }
@@ -287,7 +354,7 @@ function showImportConfirm(name, parsed) {
     fileCard(name, from),
     h("div", { class: "replace-box" },
       kicker("This replaces your tree"),
-      h("p", {}, `Your ${people(hereCount)} ${onThis()} will be swapped for the ${people(parsed.count)} in this file. This cannot be undone.`),
+      h("p", {}, `Your ${people(hereCount)} ${onThis()} will be swapped for the ${people(parsed.count)} in this file. The menu keeps one recovery copy of your current tree until the next import.`),
       unsaved),
     copyBtn,
     copyStatus,

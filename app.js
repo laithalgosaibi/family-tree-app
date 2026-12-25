@@ -3,7 +3,7 @@
 
 import * as store from "./store.js";
 import { createChart } from "./chart.js";
-import { h, kicker, openSheet, closeSheet, sheet, makeSegment, icon } from "./ui.js";
+import { h, kicker, openSheet, closeSheet, sheetDismiss, sheet, makeSegment, icon } from "./ui.js";
 import * as backup from "./backup.js";
 import * as edit from "./edit.js";
 import * as undo from "./undo.js";
@@ -72,7 +72,7 @@ function connectionSection(rel) {
       const p = store.getPerson(step.id);
       const end = i === 0 || i === steps.length - 1;
       return h("li", { class: "chain-step" + (end ? " end" : "") },
-        h("button", { class: "chain-btn", onclick: () => showPerson(step.id, { centre: true }) },
+        h("button", { class: "chain-btn", onclick: () => visit(step.id) },
           h("span", { class: "chain-dot", "aria-hidden": "true" }),
           h("span", { class: "row-text" },
             h("span", { class: "chain-name" }, store.fullName(p)),
@@ -93,6 +93,9 @@ const wide = window.matchMedia("(min-width: 700px)");
 function renderHome() {
   const me = store.getMe();
   if (!store.hasPeople()) {
+    if (finder.isOpen()) finder.close();
+    document.body.style.setProperty("--panel-h","0px");
+    document.body.style.setProperty("--panel-w","0px");
     chart = null;
     panelId = null;
     document.body.classList.remove("chart-mode");
@@ -153,20 +156,52 @@ function revealAll(ids) {
 // ---- Family lines (lines.js): the chart shows one top ancestor and everyone who came from them ----
 
 let lineBar = null;
+let back = [];
+function remember() {
+  if (!chart || finder.isOpen()) return;
+  back.push({...chart.snapshot(), person:panelId});
+  if (back.length > 20) back.shift();
+}
+function restoreView(v) {
+  if (!v || !chart) return;
+  if (v.line === lines.CLOSE ? !store.getMe() : v.line !== lines.WHOLE && !store.getPerson(v.line))
+    v = {...v,line:lines.WHOLE};
+  chart.restore(v);
+  lines.saveLine(v.line);
+  drawLineBar();
+  drawFoldNote();
+}
+function goBack() {
+  if (finder.isOpen()) return closePanel();
+  const v = back.pop();
+  closePanel();
+  restoreView(v);
+  if (v?.person && chart.has(v.person)) showPerson(v.person,{move:false});
+}
+function fitFamily(animate = true) {
+  const data = store.getData();
+  const focus = fold.shownFoldFor(data,data.meId) || data.meId;
+  const ids = chart.line === lines.WHOLE ? Object.keys(data.people) :
+    chart.line === lines.CLOSE ? [...lines.immediate(data)] :
+    chart.has(focus) ? [...lines.immediate(data)] : [chart.line];
+  chart.fitTo(ids, {animate, floor:chart.line === lines.WHOLE ? 0.25 : 0.76, focus});
+}
 
 // The line to open with: the one used last on this device, or your own family line.
 function startLine() {
   const data = store.getData();
   const last = lines.savedLine();
-  if (last === lines.WHOLE) return lines.WHOLE;
+  if (last === lines.WHOLE || !store.getMe()) return lines.WHOLE;
+  if (last === lines.CLOSE) return last;
   if (last && data.people[last]) return lines.lineFor(data, last);
-  return lines.lineFor(data, store.getMe()?.id || homeId(data));
+  return lines.CLOSE;
 }
 
 // After a change: if someone was added above the top of the line, the line now starts
 // from them. If the top person was deleted, go back to your own line.
 function fixLine() {
-  if (chart.line === lines.WHOLE) return drawLineBar();
+  if (chart.line === lines.CLOSE && !store.getMe()) chart.setLine(lines.WHOLE);
+  if ([lines.WHOLE,lines.CLOSE].includes(chart.line)) return drawLineBar();
   const data = store.getData();
   const top = data.people[chart.line] ? lines.lineFor(data, chart.line)
     : lines.lineFor(data, store.getMe()?.id || homeId(data));
@@ -176,6 +211,8 @@ function fixLine() {
 
 // Show another family line, keeping `keep` (or the top person) on screen.
 function switchLine(top, keep) {
+  if (finder.isOpen()) closePanel();
+  remember();
   lines.saveLine(top);
   chart.setLine(top);
   drawLineBar();
@@ -183,8 +220,8 @@ function switchLine(top, keep) {
   if (keep && chart.has(keep)) showPerson(keep, { centre: true });
   else {
     closePanel();
-    if (top !== lines.WHOLE) chart.centreOn(top);
-    else if (store.getMe()) chart.centreOn(store.getMe().id);
+    if (top !== lines.WHOLE && top !== lines.CLOSE) chart.centreOn(top);
+    else fitFamily();
   }
 }
 
@@ -195,8 +232,9 @@ function showLineWith(ids) {
   const data = store.getData();
   if (ids.every((id) => lines.inLine(data, chart.line, id))) return;
   const top = ids.length === 1 ? lines.lineFor(data, ids[0]) : lines.lineWithAll(data, ids);
-  lines.saveLine(top || lines.WHOLE);
-  chart.setLine(top || lines.WHOLE);
+  const target = top && ids.every(id=>lines.inLine(data,top,id)) ? top : lines.WHOLE;
+  lines.saveLine(target);
+  chart.setLine(target);
   drawLineBar();
   drawFoldNote();
 }
@@ -216,18 +254,20 @@ function drawLineBar() {
   const mother = me && store.parentsOf(me.id).find((p) => p.gender === "f");
   const mums = mother && lines.lineFor(data, mother.id);
   const list = lines.allLines(data, [mine, mums, chart.line]);
-  if (chart.line !== lines.WHOLE && !list.some((l) => l.id === chart.line)) {
+  if (chart.line !== lines.WHOLE && chart.line !== lines.CLOSE && !list.some((l) => l.id === chart.line)) {
     list.unshift({ id: chart.line, size: lines.membersOf(data, chart.line).all.size });
   }
   const tag = (id) => id === mine ? "Your family · " : id === mums && mums !== mine ? "Your mother’s family · " : "";
   list.sort((a, b) => (b.id === mine) - (a.id === mine) || (b.id === mums) - (a.id === mums) || b.size - a.size);
   const select = h("select", { class: "line-select", "aria-label": "Family line",
     onchange: (e) => switchLine(e.target.value) },
+    me && h("option",{value:lines.CLOSE}, "My immediate family · " + lines.immediate(data).size),
     list.map((l) => h("option", { value: l.id },
       `${tag(l.id)}${lineName(data, l.id)} · ${l.size} ${l.size === 1 ? "person" : "people"}`)),
     h("option", { value: lines.WHOLE }, "Whole tree, everyone at once"));
   select.value = chart.line;
-  lineBar.replaceChildren(h("span", { class: "line-label" }, "Family line"), select);
+  lineBar.replaceChildren(back.length ? h("button",{class:"text-btn view-back",onclick:goBack},"‹ Back") :
+    h("span", { class: "line-label" }, "Family line"), select);
 }
 
 // ---- The relationship finder (finder.js), in the same panel as the person card ----
@@ -243,9 +283,12 @@ function openFinder() {
 // Centre on me. When nobody is set as you, the same button fits the whole tree on screen.
 function centreOnMe() {
   const me = store.getMe();
-  if (!me) return chart.fitTo(Object.keys(store.getData().people));
+  if (finder.isOpen()) closePanel();
+  if (!me) return switchLine(lines.WHOLE);
+  remember(); drawLineBar();
   showLineWith([me.id]);
   revealPerson(me.id);
+  if (chart.scale < 0.75) chart.setScale(0.9);
   chart.centreOn(me.id);
 }
 
@@ -257,6 +300,7 @@ function drawCentreBtn() {
 }
 
 function buildChart() {
+  back = [];
   document.body.classList.add("chart-mode");
   const area = h("div", { class: "chart", tabindex: "0", "aria-label": "Family chart" });
   panel = h("aside", { class: "panel", hidden: true, "aria-label": "Person" });
@@ -276,30 +320,29 @@ function buildChart() {
   lineBar = h("div", { class: "line-bar" });
 
   main.replaceChildren(area, h("div", { class: "chart-top" }, lineBar, foldNote), controls, hint, panel);
-  finder.init(panel, { chart: () => chart, reveal: revealAll, onClose: closePanel });
+  finder.init(panel, { chart: () => chart, reveal: revealAll, restore:restoreView, onClose: closePanel });
 
   chart = createChart(area, {
     onSelect: (id, e) => {
-      // Mac: with the finder open, the first click sets From and the next sets To.
+      // Use the active field in the finder.
       if (finder.isOpen() && wide.matches) return finder.pickFromChart(id, e?.altKey);
+      if (panelId !== id) { remember(); drawLineBar(); }
       showPerson(id);
     },
     onEmpty: () => { if (!finder.isOpen()) closePanel(); },
     onFold: toggleFold,
-    insets: () => panel.hidden ? { right: 0, bottom: 0 }
-      : wide.matches ? { right: panel.offsetWidth, bottom: 0 } : { right: 0, bottom: panel.offsetHeight },
+    insets: () => ({
+      top: document.body.classList.contains("route-view") ? 8 : (lineBar.parentElement.offsetHeight + 22),
+      right: !panel.hidden && wide.matches ? panel.offsetWidth : 0,
+      bottom: controls.offsetHeight + 25 + (!panel.hidden && !wide.matches ? panel.offsetHeight : 0)
+    }),
   });
   chart.onZoom((s) => (zoomText.textContent = Math.round(s * 100) + "%"));
   chart.setLine(startLine());
   drawLineBar();
   chart.update(store.getData());
   drawFoldNote();
-  chart.setScale(wide.matches ? 0.9 : 0.75);
-  const meId = store.getMe()?.id;
-  // If you are inside a folded branch, start on the person it is folded under.
-  if (meId) chart.centreOn(fold.shownFoldFor(store.getData(), meId) || meId, { animate: false });
-  // Nobody is set as you: show the whole tree, centred on no one.
-  else chart.fitTo(Object.keys(store.getData().people), { animate: false });
+  fitFamily(false);
 
   // The panel covers part of the chart, so the controls move out of its way.
   new ResizeObserver(() => {
@@ -332,7 +375,7 @@ function closePanel() {
 // Keys on a Mac: Escape closes the card, + and − zoom, arrows move.
 document.addEventListener("keydown", (e) => {
   if (!chart || sheet.open || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.target.closest("input, textarea")) return;
+  if (e.target.closest("input, textarea, select, [contenteditable]") || document.querySelector("dialog[open]")) return;
   const step = 80;
   const keys = {
     Escape: () => closePanel(),
@@ -346,7 +389,7 @@ document.addEventListener("keydown", (e) => {
 function personRow(p, sub) {
   const rel = relLabel(p.id);
   return h("li", {},
-    h("button", { class: "row", onclick: () => showPerson(p.id, { centre: true }) },
+    h("button", { class: "row", onclick: () => visit(p.id) },
       h("span", { class: "row-text" },
         h("span", { class: "row-name" }, store.fullName(p)),
         rel && h("span", { class: "row-rel" }, rel),
@@ -375,13 +418,26 @@ function renderFirstOpen() {
 
 // Opens the card for a person beside the chart (Mac) or under it (phone).
 // centre: move the chart so they are in the middle. move: false leaves the chart still.
+function visit(id) {
+  if (finder.isOpen()) closePanel();
+  remember();
+  drawLineBar();
+  showPerson(id,{centre:true});
+}
+
 function showPerson(id, { centre = false, move = true } = {}) {
   const p = store.getPerson(id);
   if (!p) return closePanel();
   finder.close(); // tapping someone on the chart while the finder shows its line opens their card
   if (!chart.has(id)) { showLineWith([id]); revealPerson(id); centre = true; }
+  if (!chart.has(id)) {
+    chart.setLine(lines.WHOLE);
+    lines.saveLine(lines.WHOLE);
+    drawLineBar();
+  }
+  if (move && chart.scale < 0.72) chart.setScale(0.9);
   const me = store.getMe();
-  const ownLine = chart.line !== lines.WHOLE && lines.ownLineOf(store.getData(), chart.line, id);
+  const ownLine = chart.line !== lines.WHOLE && chart.line !== lines.CLOSE && lines.ownLineOf(store.getData(), chart.line, id);
   const isMe = p.id === me?.id;
   const parents = store.parentsOf(id);
   const spouses = store.spousesOf(id);
@@ -406,6 +462,7 @@ function showPerson(id, { centre = false, move = true } = {}) {
       h("button", { class: "icon-btn", "aria-label": "Close", onclick: closePanel }, "×")),
     cardKicker(id, isMe, me, rel),
     h("h2", { class: "person-name" }, store.fullName(p)),
+    p.nickname && h("p",{class:"person-side"},"Also known as " + p.nickname),
     store.lineageLabel(p) && h("p", { class: "person-lineage" }, store.lineageLabel(p)),
     parents.length > 0 && h("p", { class: "person-parents" }, store.parentsLabel(p, { full: true })),
     side && h("p", { class: "person-side" }, side),
@@ -419,6 +476,10 @@ function showPerson(id, { centre = false, move = true } = {}) {
         h("span", { class: "action-icon", "aria-hidden": "true" }, "↓"), "Add child"),
       h("button", { class: "action", onclick: () => showForm("spouse", id) },
         h("span", { class: "action-icon", "aria-hidden": "true" }, "↔"), "Add spouse")),
+    h("button", {class:"text-btn add-sibling", onclick:()=> {
+      if (parents.length) showForm("sibling", id);
+      else if (window.confirm("Siblings need a shared parent. Add a parent first?")) showForm("parent",id,true);
+    }}, "Add sibling"),
     parents.length >= 2 && h("p", { class: "hint" }, "Both parents are added."),
     !me && h("section", { class: "me-box" },
       h("p", { class: "hint" }, "Is this you? Say so, and everyone’s card will show how they are related to you."),
@@ -427,6 +488,12 @@ function showPerson(id, { centre = false, move = true } = {}) {
     rel.kind === "none" && branchBox(id),
     group("Parents", parents, parentWord),
     group(spouses.length > 1 ? "Spouses" : "Spouse", spouses, (s) => store.spouseWord(id, s.id)),
+    (() => {
+      const ids = new Set(parents.flatMap(pa => store.childrenOf(pa.id).map(c => c.id)));
+      ids.delete(id);
+      return ids.size ? group("Siblings", [...ids].map(store.getPerson).sort(byName),
+        c => "Shared " + store.parentsOf(c.id).filter(pa => parents.some(x => x.id === pa.id)).map(parentWord).join(" and ").toLowerCase()) : null;
+    })(),
     group("Children", children, (c) => store.parentsLabel(c) || childWord(c)),
     ...missingParentBoxes(p, spouses),
     me && h("div", { class: "me-switch" }, isMe
@@ -453,8 +520,7 @@ function setMe(id) {
   const p = id && store.getPerson(id);
   store.change(() => store.setMe(id), p
     ? { message: `${store.fullName(p)} is now you.`, detail: "Everyone’s card now says how they are related to you.", offerUndo: true }
-    : { message: "Nobody is set as you now.", detail: "Tap anyone and choose This is me to set it again.", offerUndo: true });
-  if (p) chart.centreOn(id, { onlyIfHidden: true });
+    : { message: "Nobody is set as you now.", detail: "Tap anyone and choose This is me to set it again.", offerUndo: true }).then(() => { if (p) chart.centreOn(id, { onlyIfHidden: true }); }).catch(err => window.alert(err.message));
 }
 
 // ---- Someone in a separate branch: how to join it to the tree ----
@@ -496,10 +562,10 @@ function branchBox(id) {
 
 function missingParentBoxes(p, spouses) {
   const boxes = [];
-  for (const s of spouses) {
+  for (const s of spouses.filter(s=>!store.isFormerSpouse(p.id,s.id))) {
     for (const [has, missing] of [[p, s], [s, p]]) {
       const kids = store.onlyParentChildren(has.id, missing.id).sort(byName);
-      if (kids.length) boxes.push(missingParentBox(has, missing, kids));
+      for (const kid of kids) boxes.push(missingParentBox(has, missing, [kid]));
     }
   }
   return boxes;
@@ -514,7 +580,7 @@ function missingParentBox(has, missing, kids) {
   const link = () => {
     store.change(() => {
       for (const c of kids) if (!store.checkParentLink(missing.id, c.id)) store.linkParent(missing.id, c.id);
-    }, { message: `${missing.first} was linked as ${their} ${word}.` });
+    }, { message: `${missing.first} was linked as ${their} ${word}.` }).catch(err => window.alert(err.message));
   };
   return h("section", { class: "dup missing-parent" },
     kicker("Missing a parent?"),
@@ -530,7 +596,7 @@ function missingParentBox(has, missing, kids) {
 // kind "first" is the first person in a new tree, for someone who skipped adding themselves.
 // kind "branch" starts a separate branch: someone not linked to anyone yet.
 
-function showForm(kind, anchorId) {
+function showForm(kind, anchorId, followSibling = false) {
   const anchor = anchorId ? store.getPerson(anchorId) : null;
   const anchorName = anchor ? store.fullName(anchor) : "";
   const parents = anchor ? store.parentsOf(anchor.id) : [];
@@ -543,7 +609,9 @@ function showForm(kind, anchorId) {
   let former = false;
   let segment = null;
 
-  if (kind === "branch" || kind === "first") {
+  if (kind === "sibling") {
+    segment = makeSegment("Brother or sister", [["m","Brother"],["f","Sister"]], null, v=>{gender=v;update();});
+  } else if (kind === "branch" || kind === "first") {
     segment = makeSegment("Male or female", [["m", "Male"], ["f", "Female"]], null, (v) => { gender = v; update(); });
   } else if (kind === "me") {
     segment = makeSegment("Are you", [["m", "Male"], ["f", "Female"]], null, (v) => { gender = v; update(); });
@@ -564,7 +632,7 @@ function showForm(kind, anchorId) {
     ? makeSegment("Husband or wife", [["m", "Husband"], ["f", "Wife"]], null, (v) => { gender = v; update(); })
     : null;
 
-  // ---- Someone already in the tree (adding a spouse) ----
+  // ---- Someone already in the tree ----
   // Cousins who married, or anyone added before the marriage was: pick them instead of typing a name.
   let pickedId = null;
   let pickMode = false;
@@ -577,30 +645,35 @@ function showForm(kind, anchorId) {
     type: "search",
     class: "search-input",
     placeholder: "Search by name",
-    "aria-label": "Who are they married to? Search by name",
+    "aria-label": "Search by name",
     autocomplete: "off",
     autocapitalize: "words",
     spellcheck: "false",
     enterkeyhint: "search",
   });
-  if (kind === "spouse") {
+  if (["spouse","parent","child","sibling"].includes(kind)) {
     whoSeg = makeSegment("Who", [["new", "Someone new"], ["tree", "Already in the tree"]], "new", (v) => {
       pickMode = v === "tree";
-      contextKicker.textContent = pickMode ? "Spouse" : context[0];
+      contextKicker.textContent = pickMode ? "Already in the tree" : context[0];
       if (!pickMode) { pickedId = null; gender = newGender; }
-      for (const el of [first.el, father.el, family.el, groupHint, spouseGenderSeg]) if (el) el.hidden = pickMode;
+      for (const el of [first.el, father.el, family.el, groupHint, spouseGenderSeg, kind === "spouse" ? null : segment]) if (el) el.hidden = pickMode;
       pickEl.hidden = !pickMode;
       drawPick();
       update();
       if (pickMode) pickInput.focus();
     });
-    pickInput.addEventListener("input", () => drawPick());
+    pickInput.addEventListener("input", () => {
+      pickedId = null;
+      gender = newGender;
+      drawPick();
+      update();
+    });
     pickInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); pickList.querySelector(".link-pick:not(:disabled)")?.click(); }
     });
     pickEl = h("div", { class: "pick-existing", hidden: true },
       h("div", { class: "field" },
-        h("span", { class: "field-label" }, `Who is ${anchor.first} married to?`),
+        h("span", { class: "field-label" }, `Find the ${kind} of ${anchor.first}`),
         h("label", { class: "search-box" }, searchIcon(), pickInput)),
       pickList,
       pickChanges);
@@ -609,7 +682,7 @@ function showForm(kind, anchorId) {
   // ---- Name fields ----
   const field = (name, label) => {
     const input = h("input", { name, autocomplete: "off", autocapitalize: "words", spellcheck: "false" });
-    input.addEventListener("input", () => { touched.add(name); update(); });
+    input.addEventListener("input", () => { touched.add(name); dismissed.clear(); update(); });
     const hint = h("p", { class: "field-hint" });
     return { input, hint, el: h("label", { class: "field" }, h("span", { class: "field-label" }, label), input, hint) };
   };
@@ -625,9 +698,9 @@ function showForm(kind, anchorId) {
     const spouses = store.spousesOf(anchor.id);
     if (spouses.length) {
       const current = spouses.filter((s) => !store.spouseWord(anchor.id, s.id).startsWith("Former"));
-      otherParent = (current[current.length - 1] || spouses[spouses.length - 1]).id;
+      otherParent = spouses.length === 1 && current.length === 1 ? current[0].id : null;
       const options = [...spouses.map((s) => [s.id, store.fullName(s), store.spouseWord(anchor.id, s.id)]),
-        ["", "Not in the tree yet", "You can add them later"]];
+        ["", "Unknown or not listed", "Leave the other parent blank"]];
       otherParentEl = h("div", { class: "field" },
         h("span", { class: "field-label" }, "Other parent"),
         h("div", { class: "choices", role: "radiogroup" }, options.map(([value, label, sub]) => {
@@ -640,10 +713,19 @@ function showForm(kind, anchorId) {
   }
 
   // ---- Link the two parents (adding a second parent) ----
+  const shared = new Set(parents.map(p=>p.id));
+  const sharedEl = kind === "sibling" && h("div",{class:"field"},
+    h("span",{class:"field-label"},"Which parents do they share?"),
+    h("div",{class:"choices"},parents.map(pa=>h("label",{class:"choice"},
+      h("input",{type:"checkbox",checked:true,onchange:e=>{
+        if(e.target.checked) shared.add(pa.id); else shared.delete(pa.id);
+        suggest(); update(); if (pickMode) drawPick();
+      }}),store.fullName(pa)))),
+    h("p",{class:"hint"},"Select at least one shared parent."));
   let marry = null;
   let marryEl = null;
   if (kind === "parent" && parents.length === 1) {
-    marry = h("input", { type: "checkbox", checked: true });
+    marry = h("input", { type: "checkbox" });
     marry.addEventListener("change", () => update());
     marryEl = h("label", { class: "choice single" }, marry,
       h("span", { class: "row-text" },
@@ -653,7 +735,7 @@ function showForm(kind, anchorId) {
 
   // ---- Their children (adding a spouse) ----
   // Children of the tapped person who have only them as a parent can get the new
-  // husband or wife as their other parent too. Ticked when this is the only marriage.
+  // husband or wife as their other parent too. Each child needs an explicit choice.
   const kidBoxes = [];
   let kidsEl = null;
   const kidsLabel = h("span", { class: "field-label" });
@@ -661,7 +743,7 @@ function showForm(kind, anchorId) {
     const kids = store.onlyParentChildren(anchor.id, null).sort(byName);
     const firstMarriage = store.spousesOf(anchor.id).length === 0;
     for (const c of kids) {
-      const input = h("input", { type: "checkbox", value: c.id, checked: firstMarriage });
+      const input = h("input", { type: "checkbox", value: c.id, checked: false });
       input.addEventListener("change", () => update());
       kidBoxes.push(input);
     }
@@ -672,7 +754,7 @@ function showForm(kind, anchorId) {
             h("span", { class: "row-name" }, store.fullName(c)),
             h("span", { class: "row-sub" }, `${childWord(c)} of ${anchor.first}`))))),
         h("p", { class: "field-hint" }, firstMarriage
-          ? "Untick anyone from another marriage."
+          ? "Select only their shared children."
           : `${anchor.first} has another marriage, so tick only the children from this one.`));
     }
   }
@@ -685,15 +767,25 @@ function showForm(kind, anchorId) {
   const values = () => ({ first: first.input.value, father: father.input.value, family: family.input.value, gender });
 
   const linkProblem = (other) =>
-    kind === "parent" ? store.checkParentLink(other.id, anchor.id)
+    other.id === anchor?.id ? "Choose a different person."
+    : kind === "sibling" ? siblingProblem(other.id)
+    : kind === "parent" ? store.checkParentLink(other.id, anchor.id)
     : kind === "child" ? store.checkParentLink(anchor.id, other.id)
     : kind === "spouse" ? store.checkSpouseLink(anchor.id, other.id)
     : null;
 
+  function siblingProblem(id) {
+    const ps = store.parentsOf(id).map(p=>p.id);
+    const add = [...shared].filter(pid=>!ps.includes(pid));
+    if (!add.length) return "They already share these parents.";
+    if (ps.length + add.length > 2) return "Choose only the parent they share.";
+    return add.map(pid=>store.checkParentLink(pid,id)).find(Boolean);
+  }
   function drawDup() {
     if (kind === "me" || kind === "first") return (dupBox.hidden = true);
-    const match = store.findMatches(values()).find((m) => m.id !== anchor?.id && !dismissed.has(m.id));
+    const match = store.findMatches(values()).find((m) => !dismissed.has(m.id));
     if (!match) return (dupBox.hidden = true);
+    saveBtn.disabled = true;
     if (kind === "branch") {
       // Starting a branch with someone who is already in: open them instead of adding a copy.
       const desc = [store.parentsLabel(match) || "Parents not added yet",
@@ -705,13 +797,13 @@ function showForm(kind, anchorId) {
         h("p", { class: "row-sub" }, desc),
         h("p", {}, "Is this a different person with the same name?"),
         h("div", { class: "dup-actions" },
-          h("button", { type: "button", class: "text-btn", onclick: () => { dismissed.add(match.id); drawDup(); } }, "Yes, someone else"),
+          h("button", { type: "button", class: "text-btn", onclick: () => { dismissed.add(match.id); update(); } }, "Yes, someone else"),
           h("button", { type: "button", class: "text-btn plain", onclick: () => { closeSheet(); showPerson(match.id, { centre: true }); } },
             `No, open ${match.first}`)));
       return;
     }
     const problem = linkProblem(match);
-    const desc = [store.parentsLabel(match), relLabel(match.id), problem].filter(Boolean).join(" · ");
+    const desc = [store.parentsLabel(match,{full:true}), lineName(store.getData(),lines.lineFor(store.getData(),match.id)), relLabel(match.id), problem].filter(Boolean).join(" · ");
     dupBox.hidden = false;
     dupBox.replaceChildren(
       kicker("Already in the tree"),
@@ -719,8 +811,8 @@ function showForm(kind, anchorId) {
       desc && h("p", { class: "row-sub" }, desc),
       h("p", {}, problem ? "They cannot be linked this way." : "Is this the same person? Link them instead of adding a copy."),
       h("div", { class: "dup-actions" },
-        !problem && h("button", { type: "button", class: "btn", onclick: () => save(match.id) }, `Link to ${match.first}`),
-        h("button", { type: "button", class: "text-btn", onclick: () => { dismissed.add(match.id); drawDup(); } }, "No, someone else")));
+        !problem && h("button", { type: "button", class: "btn", onclick: () => { whoSeg.querySelectorAll("button")[1].click(); pickInput.value = store.fullName(match); pickedId = match.id; gender = match.gender; drawPick(); update(); } }, `Link to ${match.first}`),
+        h("button", { type: "button", class: "text-btn", onclick: () => { dismissed.add(match.id); update(); } }, "Different person, same name")));
   }
 
   // The people who match the search, with how each is related to the person tapped.
@@ -733,20 +825,20 @@ function showForm(kind, anchorId) {
       // Once picked, only they show, so what changes is in view. Tap them again to pick someone else.
       rows.push(pickRow(data, pickedId), h("p", { class: "hint" }, "Tap them again to choose someone else."));
     } else if (!query) {
-      rows.push(h("p", { class: "hint" }, "Type their name to find them. Cousins and other relatives can be picked too."));
+      rows.push(h("p", { class: "hint" }, "Type a name to find someone in your tree."));
     } else {
       const found = findPeople(data, query);
       const all = [...found.named, ...found.other].flatMap((e) => (e.same ? e.items : [e])).map((e) => e.id)
         .filter((x) => x !== anchor.id);
       // Not anyone who can't be their spouse: someone they are already married to,
       // or their own parent, child or grandchild. Say why instead of hiding them silently.
-      const ids = all.filter((x) => !store.checkSpouseLink(anchor.id, x));
-      const blocked = all.filter((x) => store.checkSpouseLink(anchor.id, x));
+      const ids = all.filter((x) => !linkProblem(data.people[x]));
+      const blocked = all.filter((x) => linkProblem(data.people[x]));
       // Husbands for a woman, wives for a man, first.
       const fits = (x) => !anchor.gender || !data.people[x].gender || data.people[x].gender !== anchor.gender;
-      ids.sort((a, b) => fits(b) - fits(a));
+      if (kind === "spouse") ids.sort((a, b) => fits(b) - fits(a));
       if (!all.length) rows.push(h("p", { class: "hint" }, `No one in the tree is called “${query}”.`));
-      for (const x of blocked.slice(0, 3)) rows.push(h("p", { class: "hint" }, whyNotSpouse(data, x)));
+      for (const x of blocked.slice(0, 3)) rows.push(h("p", { class: "hint" }, kind === "spouse" ? whyNotSpouse(data, x) : store.fullName(data.people[x]) + " · " + linkProblem(data.people[x])));
       for (const x of ids.slice(0, 12)) rows.push(pickRow(data, x));
     }
     pickList.replaceChildren(...rows);
@@ -766,7 +858,7 @@ function showForm(kind, anchorId) {
     const o = data.people[x];
     const rel = relationship(data, anchor.id, x);
     const relText = rel.kind === "none" ? `Not connected to ${anchor.first} yet` : `${anchor.first}’s ${rel.words}`;
-    const why = store.checkSpouseLink(anchor.id, x);
+    const why = linkProblem(o);
     const picked = pickedId === x;
     return h("button", {
       type: "button",
@@ -776,6 +868,10 @@ function showForm(kind, anchorId) {
       onclick: () => {
         pickedId = picked ? null : x;
         gender = pickedId ? store.getPerson(pickedId).gender : newGender;
+        if (otherParentEl) {
+          otherParent = null;
+          otherParentEl.querySelector('input[value=""]').checked = true;
+        }
         drawPick();
         update();
       },
@@ -784,7 +880,7 @@ function showForm(kind, anchorId) {
     h("span", { class: "row-text" },
       h("span", { class: "row-name" }, store.fullName(o)),
       h("span", { class: "link-rel" + (rel.kind === "none" ? " none" : "") }, relText),
-      h("span", { class: "row-sub" }, store.parentsLabel(o) || "Parents not added yet"),
+      h("span", { class: "row-sub" }, store.parentsLabel(o, {full:true}) || "Parents not added yet"),
       why && h("span", { class: "row-sub link-why" }, why)));
   }
 
@@ -792,6 +888,11 @@ function showForm(kind, anchorId) {
   function drawPickChanges(data) {
     const o = pickedId && data.people[pickedId];
     if (!o) return pickChanges.replaceChildren();
+    if (kind !== "spouse") {
+      const why = linkProblem(o);
+      return pickChanges.replaceChildren(kicker("What changes"), h("p",{class:why?"error":"link-line"},
+        why || store.fullName(o) + " becomes " + anchor.first + "’s " + kind + "."));
+    }
     const word = o.gender === "m" ? "husband" : o.gender === "f" ? "wife" : "spouse";
     const rel = relationship(data, anchor.id, o.id);
     const lines = [h("p", { class: "link-line" }, `${o.first} becomes ${anchor.first}’s ${former ? "former " + word : word}.`)];
@@ -812,7 +913,11 @@ function showForm(kind, anchorId) {
     if (!touched.has(f.input.name)) f.input.value = value || "";
   }
   function suggest() {
-    if (kind === "child") {
+    if (kind === "sibling") {
+      const dad = parents.find(p => shared.has(p.id) && p.gender === "m");
+      setIfUntouched(father,dad?.first);
+      setIfUntouched(family,dad?.family);
+    } else if (kind === "child") {
       // A child takes the father's first name and family name.
       const dad = anchor.gender === "f" ? store.getPerson(otherParent) : anchor;
       setIfUntouched(father, dad?.gender !== "f" ? dad?.first : "");
@@ -829,6 +934,7 @@ function showForm(kind, anchorId) {
   }
 
   // ---- How they will relate to you, before saving ----
+  const summary = h("p",{class:"hint link-summary","aria-live":"polite"});
   const relWords = h("p", { class: "relate-words" });
   const relSide = h("p", { class: "person-side" });
   // Hidden when nobody is set as you, as there is no "you" to relate them to.
@@ -856,6 +962,8 @@ function showForm(kind, anchorId) {
     if (kind === "parent") {
       d.parents.push({ parent: id, child: anchor.id });
       if (marry?.checked) d.spouses.push({ a: parents[0].id, b: id, former: false });
+    } else if (kind === "sibling") {
+      for (const parent of shared) d.parents.push({ parent,child:id });
     } else if (kind === "child") {
       d.parents.push({ parent: anchor.id, child: id });
       if (otherParent) d.parents.push({ parent: otherParent, child: id });
@@ -869,7 +977,7 @@ function showForm(kind, anchorId) {
   }
 
   // ---- Title, save button and what it says ----
-  const titles = { me: "Add yourself", first: "Add the first person", parent: "Add a parent", child: "Add a child", spouse: "Add a spouse", branch: "New branch" };
+  const titles = { sibling:"Add a sibling", me: "Add yourself", first: "Add the first person", parent: "Add a parent", child: "Add a child", spouse: "Add a spouse", branch: "New branch" };
   const saveBtn = h("button", { type: "submit", class: "btn small", form: "person-form" }, "Add");
   const error = h("p", { class: "error", role: "alert" });
 
@@ -879,7 +987,17 @@ function showForm(kind, anchorId) {
     else if (kind === "parent") saveBtn.textContent = gender === "f" ? "Add mother" : "Add father";
     else if (kind === "branch") saveBtn.textContent = "Start branch";
     else saveBtn.textContent = pickMode ? "Link" : "Add";
-    saveBtn.disabled = pickMode ? !pickedId || !!store.checkSpouseLink(anchor.id, pickedId) : !first.input.value.trim() || !gender;
+    saveBtn.disabled = (kind === "sibling" && !shared.size) || (pickMode
+      ? !pickedId || !!linkProblem(store.getPerson(pickedId)) : !first.input.value.trim() || !gender);
+    if (pickMode) saveBtn.textContent = pickedId ? "Link " + store.getPerson(pickedId).first : "Link";
+    const names = ids => ids.map(id=>store.fullName(store.getPerson(id))).join(", ");
+    const added = [];
+    if (kind === "sibling") added.push("Shared parents: " + (names([...shared]) || "Choose at least one"));
+    if (otherParentEl) added.push("Other parent: " + (otherParent ? names([otherParent]) : "No extra link"));
+    if (marry?.checked) added.push("Also link as spouses");
+    if (pickedKids().length) added.push("Also a parent of " + names(pickedKids()));
+    summary.textContent = added.join(" · ");
+    summary.hidden = !added.length;
     if (pickMode) { dupBox.hidden = true; drawPickChanges(store.getData()); drawRelate(); return; }
     drawDup();
     drawRelate();
@@ -887,6 +1005,7 @@ function showForm(kind, anchorId) {
 
   const spouseOf = gender === "m" ? "Husband of " : gender === "f" ? "Wife of " : "Spouse of ";
   const context = {
+    sibling: ["New sibling","Sibling of " + anchorName],
     me: ["You", "Every tree starts with one person"],
     first: ["First person", "Start with anyone in the family. If you are in this tree, you can say which person is you later, from their card."],
     parent: ["New parent", "Parent of " + anchorName],
@@ -898,22 +1017,26 @@ function showForm(kind, anchorId) {
   const contextKicker = kicker(context[0]);
 
   // ---- Saving ----
-  function save(existingId) {
+  async function save(existingId) {
+    if (saveBtn.disabled) return;
+    saveBtn.disabled = true;
     error.textContent = "";
     try {
-      const newId = store.change(() => {
+      const newId = await store.change(() => {
         const id = existingId || store.addPerson(values()).id;
         if (kind === "me") store.setMe(id);
         else if (kind === "branch" || kind === "first") { /* not linked to anyone yet */ }
-        else if (kind === "parent") {
+        else if (kind === "sibling") {
+          for (const pid of shared) if (!store.parentsOf(id).some(p => p.id === pid)) store.linkParent(pid,id);
+        } else if (kind === "parent") {
           store.linkParent(id, anchor.id);
-          if (marry?.checked && !store.checkSpouseLink(id, parents[0].id)) store.linkSpouse(parents[0].id, id);
+          if (marry?.checked && !store.spousesOf(id).some(s=>s.id===parents[0].id)) store.linkSpouse(parents[0].id, id);
         } else if (kind === "child") {
           store.linkParent(anchor.id, id);
-          if (otherParent && !store.checkParentLink(otherParent, id)) store.linkParent(otherParent, id);
+          if (otherParent && !store.parentsOf(id).some(p=>p.id===otherParent)) store.linkParent(otherParent, id);
         } else {
           store.linkSpouse(anchor.id, id, former);
-          for (const c of pickedKids()) if (!store.checkParentLink(id, c)) store.linkParent(id, c);
+          for (const c of pickedKids()) if (!store.parentsOf(c).some(p=>p.id===id)) store.linkParent(id, c);
         }
         return id;
       }, (id) => {
@@ -929,19 +1052,23 @@ function showForm(kind, anchorId) {
       else if (kind !== "me" && kind !== "first") {
         // Someone added inside a folded branch: open it, so they show.
         if (chart && newId && !chart.has(newId)) revealPerson(newId);
-        showPerson(anchor.id, { move: false });
+        showPerson(anchor.id, { centre: true });
+        if (followSibling) return showForm("sibling",anchor.id);
+        const actions = [["View person",()=>visit(newId)]];
+        if (["child","sibling"].includes(kind)) actions.push(["Add another",()=>showForm(kind,anchor.id)]);
+        undo.show(store.lastChange(),true,actions);
       }
     } catch (err) {
       error.textContent = err.message;
+      update(); error.scrollIntoView({block:"nearest"});
     }
   }
 
   const form = h("form", { id: "person-form", class: "person-form" },
-    whoSeg, segment, spouseGenderSeg,
-    first.el, father.el, family.el, groupHint,
+    summary, whoSeg, segment, spouseGenderSeg,
+    first.el, father.el, family.el, dupBox, groupHint,
     pickEl,
-    otherParentEl, marryEl, kidsEl,
-    dupBox,
+    sharedEl, otherParentEl, marryEl, kidsEl,
     relateBox,
     error);
   form.addEventListener("submit", (e) => {
@@ -951,7 +1078,7 @@ function showForm(kind, anchorId) {
 
   openSheet(h("div", {},
     h("div", { class: "form-bar" },
-      h("button", { type: "button", class: "text-btn plain", onclick: closeSheet }, "Cancel"),
+      h("button", { type: "button", class: "text-btn plain", onclick: sheetDismiss }, "Cancel"),
       h("h2", { class: "form-title" }, titles[kind]),
       saveBtn),
     contextKicker,
@@ -964,13 +1091,25 @@ function showForm(kind, anchorId) {
 
 // ---- Start ----
 
+function storageNotice() {
+  let bar = document.getElementById("storage-notice");
+  if (!store.stale()) return bar?.remove();
+  if (bar) return;
+  bar = h("div",{id:"storage-notice",class:"reminder-bar",role:"alert"},
+    h("span",{},"The saved tree changed or cannot be read. Copy any draft before you reload."),
+    h("button",{class:"btn small",onclick:()=>location.reload()},"Reload"));
+  main.before(bar);
+}
+window.addEventListener("storage",storageNotice);
+window.addEventListener("pageshow",storageNotice);
+storageNotice();
 store.onChange(renderHome);
 renderHome();
 
 document.getElementById("menu-btn").addEventListener("click", backup.showMenu);
 // Search: the person picked opens on the chart, even inside a folded branch.
 search.init((id) => {
-  if (chart) showPerson(id, { centre: true });
+  if (chart) visit(id);
 });
 // Mac: the Relationship finder button at the top. On a phone it is in the ··· menu.
 document.querySelector(".top").append(
@@ -982,6 +1121,7 @@ undo.init();
 link.init({ onLinked: (id) => { if (chart && !finder.isOpen()) showPerson(id, { centre: true }); } });
 backup.init({
   onFinder: openFinder,
+  onVisit: visit,
   onBranch: () => { if (store.hasPeople()) showForm("branch"); },
   // A new tree came in from a file: draw it fresh and centre on "me".
   onImported: () => {
