@@ -3,7 +3,7 @@
   "short_name": "Family Tree",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#efeeec",
-  "theme_color": "#efeeec",
+  "background_color": "#f6f1e7",
+  "theme_color": "#1f3d33",
   "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }]
 }

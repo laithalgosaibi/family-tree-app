@@ -406,6 +406,7 @@ function showPerson(id, { centre = false, move = true } = {}) {
       h("button", { class: "icon-btn", "aria-label": "Close", onclick: closePanel }, "×")),
     cardKicker(id, isMe, me, rel),
     h("h2", { class: "person-name" }, store.fullName(p)),
+    store.lineageLabel(p) && h("p", { class: "person-lineage" }, store.lineageLabel(p)),
     parents.length > 0 && h("p", { class: "person-parents" }, store.parentsLabel(p, { full: true })),
     side && h("p", { class: "person-side" }, side),
     ...alsoText(rel).map((t) => h("p", { class: "person-side" }, t)),
