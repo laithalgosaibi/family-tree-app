@@ -167,6 +167,74 @@ export function allLines(data, keep = []) {
   return out.map((l) => ({ id: l.id, size: l.members.size }));
 }
 
+// ---- Cousins who married ----
+// When two people in the same line married (cousins, for example), their branches
+// can end up far apart with a long line between them. To bring them together,
+// brothers and sisters are put in a different order:
+//   - where the two branches split, the second branch moves up to sit just after the first;
+//   - in the first branch, the path down to the first spouse goes last (bottom);
+//   - in the second branch, the path down to the second spouse goes first (top).
+// So one spouse ends up at the very bottom of their branch and the other at the very
+// top of the next branch, right below.
+// Returns a Map id -> sort number for brothers and sisters. Anyone not in it keeps
+// the order they were added in.
+function cousinOrder(data, root, ix, blood) {
+  // How each person is reached from the top: the parent they are drawn under.
+  const up = new Map([[root, null]]);
+  const queue = [root];
+  while (queue.length) {
+    const id = queue.shift();
+    for (const c of ix.childrenOf(id)) {
+      if (up.has(c) || !blood.has(c)) continue;
+      up.set(c, id);
+      queue.push(c);
+    }
+  }
+  const pathTo = (id) => {
+    const out = [];
+    for (let cur = id; cur != null; cur = up.get(cur)) out.unshift(cur);
+    return out;
+  };
+
+  // Each family's children, in the order they were added. Changed below as needed.
+  const order = new Map();
+  const kidsOf = (id) => {
+    if (!order.has(id)) order.set(id, ix.childrenOf(id).filter((c) => up.get(c) === id));
+    return order.get(id);
+  };
+  const move = (parent, child, where) => {
+    const list = kidsOf(parent).filter((c) => c !== child);
+    if (where === "first") list.unshift(child);
+    else if (where === "last") list.push(child);
+    else list.splice(list.indexOf(where) + 1, 0, child); // just after that one
+    order.set(parent, list);
+  };
+
+  const seen = new Set();
+  for (const l of data.spouses) {
+    if (!(blood.has(l.a) && blood.has(l.b) && up.has(l.a) && up.has(l.b))) continue;
+    const key = [l.a, l.b].sort().join("|");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const pa = pathTo(l.a);
+    const pb = pathTo(l.b);
+    let k = 0;
+    while (k < pa.length && k < pb.length && pa[k] === pb[k]) k++;
+    if (k === 0 || k >= pa.length || k >= pb.length) continue; // one is the other's ancestor
+    const top = pa[k - 1];
+    // Keep whichever branch already came first in front.
+    const sibs = kidsOf(top);
+    const [first, second] = sibs.indexOf(pa[k]) <= sibs.indexOf(pb[k]) ? [pa, pb] : [pb, pa];
+    move(top, second[k], first[k]);
+    for (let j = k + 1; j < first.length; j++) move(first[j - 1], first[j], "last");
+    for (let j = k + 1; j < second.length; j++) move(second[j - 1], second[j], "first");
+  }
+
+  const rank = new Map();
+  for (const list of order.values()) list.forEach((c, i) => rank.set(c, i));
+  return rank;
+}
+
 // ---- Where everything goes ----
 // Returns the same shape as layoutTree in layout.js, so chart.js can draw either:
 //   nodes: Map id -> { id, x, y, married?, fold? }   (married: joined this line by marriage;
@@ -181,6 +249,11 @@ export function layoutLine(data, root) {
   const { blood } = membersOf(data, root, ix);
   const placed = new Set();
   const unionDone = new Set(); // couples whose children are already placed
+  const rank = cousinOrder(data, root, ix, blood);
+  const byRank = (list) => list
+    .map((c, i) => ({ c, r: rank.get(c) ?? i }))
+    .sort((a, b) => a.r - b.r)
+    .map((e) => e.c);
   let width = 0;
 
   // Place a person, the husbands and wives under them, and then their children
@@ -213,12 +286,18 @@ export function layoutLine(data, root) {
     for (const s of ix.spousesOf(id)) {
       const key = [id, s.id].sort().join("|");
       if (unionDone.has(key)) continue;
+      // Cousins who married: their children go with whichever of the two comes
+      // second, so the couple's boxes can sit right next to each other.
+      if (blood.has(s.id) && !placed.has(s.id)) continue;
       unionDone.add(key);
-      const own = kids.filter((c) => ix.parentsOf(c).includes(s.id));
+      const own = byRank(kids.filter((c) => ix.parentsOf(c).includes(s.id)));
       if (own.length) groups.push({ from: nodes.has(s.id) && !blood.has(s.id) ? s.id : id, other: s.id, kids: own });
     }
     const grouped = new Set(groups.flatMap((g) => g.kids));
-    const solo = kids.filter((c) => !grouped.has(c));
+    // A child whose other parent is also in this line by blood, and not placed yet,
+    // is placed with that parent instead.
+    const waiting = (c) => ix.parentsOf(c).some((p) => p !== id && blood.has(p) && !placed.has(p));
+    const solo = byRank(kids.filter((c) => !grouped.has(c) && !waiting(c)));
     if (solo.length) groups.unshift({ from: id, other: null, kids: solo });
 
     let cy = y0;
