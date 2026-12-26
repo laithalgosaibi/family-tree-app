@@ -8,7 +8,7 @@
 // It only does arithmetic, like layout.js: family data in, positions out.
 // Which line is showing is remembered on this device only, not in the family data.
 
-import { BOX_W, BOX_H } from "./layout.js";
+import { BOX_W, BOX_H, homeId } from "./layout.js";
 import { index } from "./store.js";
 import { groups } from "./branch.js";
 
@@ -16,7 +16,10 @@ const STORAGE_KEY = "familyTree.view.v1";
 const COL = BOX_W + 90; // from one generation to the next
 const STACK_GAP = 12; // between a person and the husband or wife under them
 const GAP = 28; // between families, room for the − button too
-export const WHOLE = "all"; // the old chart: everyone at once
+const LINE_GAP = 56; // between intermarried root lineages in Whole tree
+const PART_GAP_Y = 104; // vertical gap between disconnected components in Whole tree (room for branch-frame label)
+const BRACKET_DX = 10; // right-side couple bracket offset past BOX_W
+export const WHOLE = "all"; // everyone at once (left-to-right whole tree)
 const FULL_DATA = Symbol("fullData");
 
 // ---- Which line is showing (this device only) ----
@@ -233,12 +236,73 @@ function cousinOrder(data, root, ix, blood) {
   return rank;
 }
 
+// Emit couple-midpoint bracket arms + child branches for one parent/couple group.
+// - For a 1st stacked spouse (`other === firstSpouseId`), draws a right-side couple bracket
+//   joining both parents' right edges at `bx = x + BOX_W + BRACKET_DX` and branches children
+//   from the exact vertical midpoint `midY = (y0 + BOX_H + y1) / 2`.
+// - Each bracket arm is emitted in `childLines` with `child: null, children: kids, bracket: true`
+//   so gold `.on-path` highlights continuously from whichever parent is on the active path.
+// - For 2nd+ stacked spouses (multi-spouse) or solo parents, stems directly from the source
+//   card's right edge using distinct horizontal bus lanes `mx` so lines never cross.
+function emitGroupLines(childLines, { id, other, kids, fromNode, parentNode, firstSpouseId, firstSpouseNode, mx, hasFirstBracket, nodes }) {
+  if (!kids.length) return;
+  const x = parentNode.x;
+  const y0 = parentNode.y;
+  const isFirstCouple = !!other && other === firstSpouseId && !!firstSpouseNode;
+  let ox, oy;
+  if (isFirstCouple) {
+    const y1 = firstSpouseNode.y;
+    const bx = x + BOX_W + BRACKET_DX;
+    const midY = (y0 + BOX_H + y1) / 2;
+    childLines.push({
+      parents: [id],
+      child: null,
+      children: kids,
+      bracket: true,
+      points: [[x + BOX_W, y0 + BOX_H / 2], [bx, y0 + BOX_H / 2], [bx, midY]],
+    });
+    childLines.push({
+      parents: [firstSpouseId],
+      child: null,
+      children: kids,
+      bracket: true,
+      points: [[x + BOX_W, y1 + BOX_H / 2], [bx, y1 + BOX_H / 2], [bx, midY]],
+    });
+    ox = bx;
+    oy = midY;
+  } else {
+    ox = fromNode.x + BOX_W;
+    // If this is a solo-child group on someone who ALSO has a 1st-spouse right bracket,
+    // exit slightly above centre so the solo stem never overlaps the top bracket arm.
+    oy = !other && hasFirstBracket ? y0 + 18 : fromNode.y + BOX_H / 2;
+  }
+  const parents = [id, other].filter(Boolean);
+  for (const c of kids) {
+    const cn = nodes.get(c);
+    if (!cn) continue;
+    const ky = cn.y + BOX_H / 2;
+    childLines.push({
+      parents,
+      child: c,
+      points: [[ox, oy], [mx, oy], [mx, ky], [cn.x, ky]],
+    });
+  }
+}
+
+// Compute the vertical bus x-coordinate for child group `gi` out of `count` groups.
+// Decreasing `mx` for lower groups ensures 2nd+ spouse stems turn downward BEFORE reaching
+// earlier groups' vertical buses, guaranteeing zero crossings even with many children.
+function busX(x, gi, count) {
+  if (count <= 1) return x + BOX_W + (COL - BOX_W) / 2;
+  return x + BOX_W + Math.max(22, 58 - gi * 16);
+}
+
 // ---- Where everything goes ----
 // Returns the same shape as layoutTree in layout.js, so chart.js can draw either:
 //   nodes: Map id -> { id, x, y, married?, fold?, bridge? }   (married: joined this line by marriage;
 //          fold: where the − button goes; bridge: { lineId, label } when married-in spouse has own line)
-//   lines: { childLines: [{ parents, child, points }], spouseLines: [{ a, b, former, points }] }
-//   width, height, parts (always empty: separate branches are their own lines)
+//   lines: { childLines: [{ parents, child, children?, bracket?, points }], spouseLines: [{ a, b, former, points }] }
+//   width, height, parts (always empty for a single line; populated for layoutWholeTree)
 export function layoutLine(data, root, full = data[FULL_DATA] || data) {
   const ix = index(data);
   const fullIx = full === data ? ix : index(full);
@@ -260,12 +324,14 @@ export function layoutLine(data, root, full = data[FULL_DATA] || data) {
   function place(id, depth, y0) {
     const x = depth * COL;
     placed.add(id);
-    nodes.set(id, { id, x, y: y0 });
+    const parentNode = { id, x, y: y0 };
+    nodes.set(id, parentNode);
     width = Math.max(width, x + BOX_W);
 
     // Husbands and wives under them. One who is in this line by blood too
     // (cousins who married) has their own place, so a line joins the two instead.
     const stack = [{ id, x, y: y0 }];
+    let firstSpouseId = null;
     for (const s of ix.spousesOf(id)) {
       if (blood.has(s.id) || placed.has(s.id)) continue;
       const spouseIdx = stack.length; // 1 for 1st spouse, 2+ for subsequent stacked spouses
@@ -279,6 +345,7 @@ export function layoutLine(data, root, full = data[FULL_DATA] || data) {
       }
       nodes.set(s.id, node);
       if (spouseIdx === 1) {
+        firstSpouseId = s.id;
         // 1st spouse: clean short vertical segment in the gap between the two cards.
         spouseLines.push({ a: id, b: s.id, former: s.former,
           points: [[x + 24, y0 + BOX_H], [x + 24, y]] });
@@ -292,7 +359,7 @@ export function layoutLine(data, root, full = data[FULL_DATA] || data) {
       stack.push({ id: s.id, x, y, former: s.former });
     }
     const last = stack[stack.length - 1];
-    nodes.get(id).fold = { x: x + BOX_W / 2, y: last.y + BOX_H + 12 };
+    parentNode.fold = { x: x + BOX_W / 2, y: last.y + BOX_H + 12 };
     const stackH = last.y + BOX_H - y0;
 
     // Children, grouped by their other parent, in the order the marriages were added.
@@ -315,20 +382,31 @@ export function layoutLine(data, root, full = data[FULL_DATA] || data) {
     const solo = byRank(kids.filter((c) => !grouped.has(c) && !waiting(c)));
     if (solo.length) groups.unshift({ from: id, other: null, kids: solo });
 
+    const firstSpouseNode = firstSpouseId ? nodes.get(firstSpouseId) : null;
+    const hasFirstBracket = !!(firstSpouseId && groups.some((g) => g.other === firstSpouseId));
+
     let cy = y0;
-    for (const g of groups) {
-      const from = nodes.get(g.from);
-      const ox = from.x + BOX_W;
-      const oy = from.y + BOX_H / 2;
-      const mx = x + BOX_W + (COL - BOX_W) / 2;
+    for (let gi = 0; gi < groups.length; gi++) {
+      const g = groups[gi];
+      const placedKids = [];
       for (const c of g.kids) {
         if (placed.has(c)) continue;
         const h = place(c, depth + 1, cy);
-        const ky = nodes.get(c).y + BOX_H / 2;
-        childLines.push({ parents: [id, g.other].filter(Boolean), child: c,
-          points: [[ox, oy], [mx, oy], [mx, ky], [(depth + 1) * COL, ky]] });
+        placedKids.push(c);
         cy += h + GAP;
       }
+      emitGroupLines(childLines, {
+        id,
+        other: g.other,
+        kids: placedKids,
+        fromNode: nodes.get(g.from),
+        parentNode,
+        firstSpouseId,
+        firstSpouseNode,
+        mx: busX(x, gi, groups.length),
+        hasFirstBracket,
+        nodes,
+      });
     }
     const kidsH = cy > y0 ? cy - y0 - GAP : 0;
     return Math.max(stackH, kidsH);
@@ -349,4 +427,301 @@ export function layoutLine(data, root, full = data[FULL_DATA] || data) {
   }
 
   return { nodes, width, height, lines: { childLines, spouseLines }, parts: [] };
+}
+
+// Compute consistent left-to-right generation column indices for one connected component.
+// Every child sits strictly to the right of all its parents, and spouses share a column.
+function componentGenerations(compIds, ix, seedId) {
+  const inComp = new Set(compIds);
+  const start = inComp.has(seedId) ? seedId : compIds[0];
+  const gen = new Map([[start, 0]]);
+  const queue = [start];
+  for (let qi = 0; qi < queue.length; qi++) {
+    const id = queue[qi];
+    const g = gen.get(id);
+    const visit = (n, ng) => { if (inComp.has(n) && !gen.has(n)) { gen.set(n, ng); queue.push(n); } };
+    for (const p of ix.parentsOf(id)) visit(p, g - 1);
+    for (const s of ix.spousesOf(id)) visit(s.id, g);
+    for (const c of ix.childrenOf(id)) visit(c, g + 1);
+  }
+  for (const id of compIds) if (!gen.has(id)) gen.set(id, 0);
+  for (let round = 0; round < 60; round++) {
+    let changed = false;
+    for (const id of compIds) {
+      const g = gen.get(id);
+      for (const c of ix.childrenOf(id)) {
+        if (inComp.has(c) && gen.get(c) <= g) { gen.set(c, g + 1); changed = true; }
+      }
+      for (const s of ix.spousesOf(id)) {
+        if (!inComp.has(s.id)) continue;
+        const top = Math.max(gen.get(id), gen.get(s.id));
+        if (gen.get(id) !== top) { gen.set(id, top); changed = true; }
+        if (gen.get(s.id) !== top) { gen.set(s.id, top); changed = true; }
+      }
+    }
+    if (!changed) break;
+  }
+  let minGen = Infinity;
+  for (const id of compIds) if (gen.get(id) < minGen) minGen = gen.get(id);
+  for (const id of compIds) gen.set(id, gen.get(id) - minGen);
+  return gen;
+}
+
+// Left-to-right whole-tree layout: places every person in `data.people` exactly once,
+// with generations running left→right, couple-midpoint brackets, multi-spouse left-gutter
+// connectors, and intermarried lineages + disconnected branches stacked cleanly vertically
+// so portrait phone screens stay full top-to-bottom without empty horizontal ribbons.
+// Returns `{ nodes, width, height, lines: { childLines, spouseLines }, parts }`.
+export function layoutWholeTree(data, _collapsed) {
+  const ids = Object.keys(data.people || {});
+  if (!ids.length) {
+    return { nodes: new Map(), width: 0, height: 0, lines: { childLines: [], spouseLines: [] }, parts: [] };
+  }
+  const ix = index(data);
+  const full = data[FULL_DATA] || data;
+  const fullIx = full === data ? ix : index(full);
+  const g = groups(data, ix);
+  const home = homeId(data);
+
+  // Main component first, then disconnected branches biggest first, stacked vertically.
+  const comps = [
+    ...g.groups.filter((c) => c.isMain),
+    ...g.groups.filter((c) => !c.isMain).sort((a, b) => b.ids.length - a.ids.length),
+  ];
+
+  const nodes = new Map();
+  const childLines = [];
+  const spouseLines = [];
+  const parts = [];
+  const placed = new Set();
+  const drawnSpouses = new Set(); // "a|b" sorted pairs already drawn
+  const coupleKey = (a, b) => (a < b ? a + "|" + b : b + "|" + a);
+
+  let totalWidth = 0;
+  let offsetY = 0;
+
+  for (const comp of comps) {
+    const compSet = new Set(comp.ids);
+    const seed = comp.isMain && home && compSet.has(home) ? home : comp.ids[0];
+    const gen = componentGenerations(comp.ids, ix, seed);
+
+    // Order roots within this component: home's own line first, then remaining top ancestors biggest first.
+    const homeRoot = comp.isMain && home && compSet.has(home) ? lineFor(data, home, ix) : null;
+    const rootList = [];
+    const rootSeen = new Set();
+    const pushRoot = (r) => {
+      if (r && compSet.has(r) && !rootSeen.has(r)) {
+        rootSeen.add(r);
+        rootList.push(r);
+      }
+    };
+    if (homeRoot) pushRoot(homeRoot);
+
+    const candidates = [];
+    for (const id of comp.ids) {
+      if (ix.parentsOf(id).some((p) => compSet.has(p))) continue;
+      const couple = topOfCouple(data, id, ix);
+      if (couple !== id && compSet.has(couple) && ix.childrenOf(id).every((c) => ix.childrenOf(couple).includes(c))) continue;
+      candidates.push({ id, size: membersOf(data, id, ix).all.size });
+    }
+    candidates.sort((a, b) => b.size - a.size || (isMale(data, b.id) - isMale(data, a.id)));
+    for (const c of candidates) pushRoot(c.id);
+
+    let compWidth = 0;
+    let curY = offsetY;
+    const unionDone = new Set();
+
+    // Place one lineage tree starting at `rootId`.
+    const layoutSubtree = (rootId) => {
+      if (placed.has(rootId)) return 0;
+      const { blood } = membersOf(data, rootId, ix);
+      const rank = cousinOrder(data, rootId, ix, blood);
+      const byRank = (list) => list
+        .map((c, i) => ({ c, r: rank.get(c) ?? i }))
+        .sort((a, b) => a.r - b.r)
+        .map((e) => e.c);
+
+      function place(id, y0) {
+        const x = gen.get(id) * COL;
+        placed.add(id);
+        const parentNode = { id, x, y: y0 };
+        nodes.set(id, parentNode);
+        compWidth = Math.max(compWidth, x + BOX_W);
+
+        // Stack unplaced non-blood spouses of `id` underneath `id` (same column since gen matches).
+        const stack = [{ id, x, y: y0 }];
+        let firstSpouseId = null;
+        for (const s of ix.spousesOf(id)) {
+          if (!compSet.has(s.id) || blood.has(s.id) || placed.has(s.id)) continue;
+          const spouseIdx = stack.length;
+          const y = y0 + spouseIdx * (BOX_H + STACK_GAP);
+          placed.add(s.id);
+          const node = { id: s.id, x, y, married: true };
+          const bridgeId = ownLineOf(full, rootId, s.id, fullIx);
+          if (bridgeId && bridgeId !== rootId) {
+            const target = full.people[bridgeId];
+            if (target) node.bridge = { lineId: bridgeId, label: target.family || target.first };
+          }
+          nodes.set(s.id, node);
+          drawnSpouses.add(coupleKey(id, s.id));
+          if (spouseIdx === 1) {
+            firstSpouseId = s.id;
+            spouseLines.push({ a: id, b: s.id, former: s.former,
+              points: [[x + 24, y0 + BOX_H], [x + 24, y]] });
+          } else {
+            const gutter = x - 10 - (spouseIdx - 2) * 6;
+            const startY = y0 + BOX_H - 12;
+            spouseLines.push({ a: id, b: s.id, former: s.former,
+              points: [[x, startY], [gutter, startY], [gutter, y + BOX_H / 2], [x, y + BOX_H / 2]] });
+          }
+          stack.push({ id: s.id, x, y, former: s.former });
+        }
+        const last = stack[stack.length - 1];
+        parentNode.fold = { x: x + BOX_W / 2, y: last.y + BOX_H + 12 };
+        const stackH = last.y + BOX_H - y0;
+
+        // Children of `id`: both unplaced children (laid out here) and cross-lineage children
+        // (already placed in an earlier lineage, connected via the card-free vertical corridor).
+        const allKids = ix.childrenOf(id).filter((c) => compSet.has(c));
+        const groupsLocal = [];
+        for (const s of ix.spousesOf(id)) {
+          if (!compSet.has(s.id)) continue;
+          const key = coupleKey(id, s.id);
+          if (unionDone.has(key)) continue;
+          if (blood.has(s.id) && !placed.has(s.id)) continue;
+          const own = byRank(allKids.filter((c) => ix.parentsOf(c).includes(s.id)));
+          if (!own.length) continue;
+          unionDone.add(key);
+          const fromId = nodes.has(s.id) && nodes.get(s.id).married && nodes.get(s.id).x === x && nodes.get(s.id).y > y0 ? s.id : id;
+          groupsLocal.push({ from: fromId, other: s.id, kids: own });
+        }
+        const grouped = new Set(groupsLocal.flatMap((gr) => gr.kids));
+        const waiting = (c) => ix.parentsOf(c).some((p) => p !== id && blood.has(p) && !placed.has(p));
+        const solo = byRank(allKids.filter((c) => !grouped.has(c) && !waiting(c)));
+        if (solo.length) groupsLocal.unshift({ from: id, other: null, kids: solo });
+
+        const firstSpouseNode = firstSpouseId ? nodes.get(firstSpouseId) : null;
+        const hasFirstBracket = !!(firstSpouseId && groupsLocal.some((gr) => gr.other === firstSpouseId));
+
+        let cy = y0;
+        for (let gi = 0; gi < groupsLocal.length; gi++) {
+          const gr = groupsLocal[gi];
+          const localKids = [];
+          const crossKids = [];
+          for (const c of gr.kids) {
+            if (placed.has(c)) {
+              // Child was already placed in an earlier lineage (e.g. married into s1):
+              // connect cleanly from this parent/couple along the card-free corridor.
+              if (nodes.has(c)) crossKids.push(c);
+              continue;
+            }
+            const h = place(c, cy);
+            localKids.push(c);
+            cy += h + GAP;
+          }
+          const allConnected = [...localKids, ...crossKids];
+          if (!allConnected.length) continue;
+          // Emit couple bracket once covering both local and cross-lineage children,
+          // routing local kids on the standard bus and cross-lineage kids on the outer corridor lane.
+          if (localKids.length && !crossKids.length) {
+            emitGroupLines(childLines, {
+              id,
+              other: gr.other,
+              kids: localKids,
+              fromNode: nodes.get(gr.from),
+              parentNode,
+              firstSpouseId,
+              firstSpouseNode,
+              mx: busX(x, gi, groupsLocal.length),
+              hasFirstBracket,
+              nodes,
+            });
+          } else {
+            const isFirstCouple = !!gr.other && gr.other === firstSpouseId && !!firstSpouseNode;
+            let ox, oy;
+            if (isFirstCouple) {
+              const y1 = firstSpouseNode.y;
+              const bx = x + BOX_W + BRACKET_DX;
+              const midY = (y0 + BOX_H + y1) / 2;
+              childLines.push({
+                parents: [id], child: null, children: allConnected, bracket: true,
+                points: [[x + BOX_W, y0 + BOX_H / 2], [bx, y0 + BOX_H / 2], [bx, midY]],
+              });
+              childLines.push({
+                parents: [firstSpouseId], child: null, children: allConnected, bracket: true,
+                points: [[x + BOX_W, y1 + BOX_H / 2], [bx, y1 + BOX_H / 2], [bx, midY]],
+              });
+              ox = bx;
+              oy = midY;
+            } else {
+              ox = nodes.get(gr.from).x + BOX_W;
+              oy = !gr.other && hasFirstBracket ? y0 + 18 : nodes.get(gr.from).y + BOX_H / 2;
+            }
+            const parents = [id, gr.other].filter(Boolean);
+            const localMx = busX(x, gi, groupsLocal.length);
+            for (const c of localKids) {
+              const cn = nodes.get(c);
+              const ky = cn.y + BOX_H / 2;
+              childLines.push({ parents, child: c, points: [[ox, oy], [localMx, oy], [localMx, ky], [cn.x, ky]] });
+            }
+            const crossMx = x + BOX_W + 72; // outer edge of the 90px card-free corridor
+            for (const c of crossKids) {
+              const cn = nodes.get(c);
+              const ky = cn.y + BOX_H / 2;
+              const lane = cn.x === x + COL ? crossMx : cn.x - 18;
+              childLines.push({ parents, child: c, points: [[ox, oy], [lane, oy], [lane, ky], [cn.x, ky]] });
+            }
+          }
+        }
+        const kidsH = cy > y0 ? cy - y0 - GAP : 0;
+        return Math.max(stackH, kidsH);
+      }
+
+      return place(rootId, curY);
+    };
+
+    let firstRoot = true;
+    for (const r of rootList) {
+      if (placed.has(r)) continue;
+      if (!firstRoot) curY += LINE_GAP;
+      const h = layoutSubtree(r);
+      curY += h;
+      firstRoot = false;
+    }
+    // Sweep any remaining unplaced people in this component so every person appears exactly once.
+    for (const id of comp.ids) {
+      if (placed.has(id)) continue;
+      if (!firstRoot) curY += LINE_GAP;
+      const h = layoutSubtree(id);
+      curY += h;
+      firstRoot = false;
+    }
+
+    // Add any remaining spouse lines within this component (e.g., cousins who married or
+    // two spouses who were each placed in separate lineages).
+    for (const l of data.spouses) {
+      if (!compSet.has(l.a) || !compSet.has(l.b)) continue;
+      const key = coupleKey(l.a, l.b);
+      if (drawnSpouses.has(key)) continue;
+      const a = nodes.get(l.a);
+      const b = nodes.get(l.b);
+      if (!a || !b) continue;
+      drawnSpouses.add(key);
+      const lane = Math.min(a.x, b.x) - 14;
+      spouseLines.push({
+        a: l.a,
+        b: l.b,
+        former: !!l.former,
+        points: [[a.x, a.y + BOX_H / 2], [lane, a.y + BOX_H / 2], [lane, b.y + BOX_H / 2], [b.x, b.y + BOX_H / 2]],
+      });
+    }
+
+    const compHeight = Math.max(BOX_H, curY - offsetY);
+    parts.push({ ids: comp.ids, x: 0, y: offsetY, width: compWidth, height: compHeight });
+    totalWidth = Math.max(totalWidth, compWidth);
+    offsetY += compHeight + PART_GAP_Y;
+  }
+
+  const totalHeight = Math.max(0, offsetY - PART_GAP_Y);
+  return { nodes, width: totalWidth, height: totalHeight, lines: { childLines, spouseLines }, parts };
 }

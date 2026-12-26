@@ -675,7 +675,11 @@ body.chart-mode main {
 .panel .person-name { font-size: 28px; }
 .card-quick { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 2px; }
 .card-quick .own-line { margin: 0; }
+.compare-btn { white-space: nowrap; }
 .compare-btn .icon { width: 16px; height: 16px; }
+@media (max-width: 359px) {
+  .compare-btn { font-size: 16px; padding: 6px 11px; }
+}
 .add-section { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--line); }
 .add-section .actions { margin-top: 6px; }
 @media (max-width: 699px) {
@@ -1383,14 +1387,16 @@ body.chart-mode .top { z-index: 10; }
 
 /* The floating line control stays in its original corner. */
 .chart-top {
-  position:absolute; left:12px; right:12px; top:12px; z-index:2;
+  position:absolute; left:0; right:0; top:0; z-index:2;
+  padding:8px 12px 10px;
   display:flex; flex-direction:column; align-items:flex-start; gap:8px;
   pointer-events:none;
+  background:linear-gradient(to bottom, var(--bg) 0%, var(--bg) 52%, transparent 100%);
 }
 .chart-top > * { pointer-events:auto; }
 .chart-top .fold-note {position:static;}
 @media (min-width:700px) {
-  .chart-top {left:20px; top:16px; right:calc(20px + var(--panel-w,0px));}
+  .chart-top {left:20px; top:16px; right:calc(20px + var(--panel-w,0px)); padding:0; background:none;}
 }
 .line-bar {
   display:flex; align-items:center; max-width:100%; padding:2px 8px;
@@ -1545,7 +1551,7 @@ body.chart-mode .top { z-index: 10; }
 @media (max-width:699px) {
   .btn.small { min-height: 44px; padding: 6px 14px; }
   .relative-links button { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 6px 8px; }
-  .chart-controls { flex-direction:row; right:12px; bottom:calc(10px + var(--panel-h,0px) + env(safe-area-inset-bottom)); }
+  .chart-controls { flex-direction:row; right:12px; bottom:calc(14px + max(var(--panel-h,0px), env(safe-area-inset-bottom, 0px))); }
   .zoom-group { flex-direction:row; }
   .zoom-group .ctrl.zoom-out { border:0; }
   .ctrl + .ctrl, .zoom-group + .ctrl { border-top:0; border-left:1px solid var(--line); }

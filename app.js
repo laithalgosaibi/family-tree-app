@@ -256,13 +256,13 @@ function fixLine() {
 function locate(id, animate = true) {
   if (!chart.has(id)) return;
   const width = main.clientWidth;
+  const scale = wide.matches ? .9 : Math.max(.72, Math.min(.9, (width - 32) / 390));
   if (chart.line === lines.WHOLE) {
-    chart.fitTo(chart.ids, {animate, floor:wide.matches ? .9 : .78, focus:id});
+    chart.fitTo(chart.ids, { animate, floor: scale, focus: id });
     return;
   }
-  const scale = wide.matches ? .9 : Math.min(.9, (width - 32) / 390);
-  chart.setScale(Math.max(.72,scale));
-  chart.centreOn(id, {animate, adjacent:true});
+  chart.setScale(scale);
+  chart.centreOn(id, { animate, adjacent: true });
 }
 
 function shortLineName(data, top) {
@@ -651,9 +651,9 @@ function buildChart() {
       }
     },
     insets: () => ({
-      top: document.body.classList.contains("route-view") ? 8 : (lineBar.parentElement.offsetHeight + 10),
+      top: document.body.classList.contains("route-view") ? 8 : (lineBar.parentElement.offsetHeight + (wide.matches ? 10 : 4)),
       right: !panel.hidden && wide.matches ? panel.offsetWidth : 0,
-      bottom: controls.offsetHeight + (wide.matches ? 36 : 25) + (!panel.hidden && !wide.matches ? panel.offsetHeight : 0)
+      bottom: controls.offsetHeight + (wide.matches ? 36 : 28) + (!panel.hidden && !wide.matches ? panel.offsetHeight : 0)
     }),
   });
   chart.onZoom((s) => (zoomText.textContent = Math.round(s * 100) + "%"));
@@ -823,7 +823,7 @@ function showPerson(id, { centre = false, move = true } = {}) {
     showMotherLine && h("button",{class:"btn small own-line mother-line",onclick:()=>switchLine(motherLine,mother.id,{fromBridge:true})},
       "Mother’s family →"),
     h("button",{class:"btn small with-icon compare-btn",onclick:()=>openFinderFrom(id)},
-      finderIcon(), "Compare with…"),
+      finderIcon(), "Find relationship with…"),
   ].filter(Boolean);
 
   const addSection = h("section", { class: "add-section" },

@@ -3,11 +3,11 @@
 // drag to move, pinch or Cmd/Ctrl-scroll to zoom, and the + / − / centre buttons.
 // Where things go is worked out in layout.js.
 
-import { layoutTree, BOX_W, BOX_H } from "./layout.js";
+import { BOX_W, BOX_H } from "./layout.js";
 import { pathTo } from "./kin.js";
 import * as fold from "./fold.js";
 import { groups } from "./branch.js";
-import { lineData, layoutLine, WHOLE } from "./lines.js";
+import { lineData, layoutLine, layoutWholeTree, WHOLE } from "./lines.js";
 
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 2;
@@ -94,15 +94,15 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, in
     let nx = v.w / 2 - (n.x + BOX_W / 2) * scale;
     // On a narrow screen, show the next full column alongside the person.
     // Move the camera only. The family layout and the user's zoom stay intact.
-    if (adjacent && !route && line !== WHOLE && v.w < 700) {
-      const edge = layout.lines.childLines.find(l => l.parents.includes(id));
+    if (adjacent && !route && v.w < 700) {
+      const edge = layout.lines.childLines.find(l => l.child && l.parents.includes(id));
       const other = edge?.child || layout.lines.childLines.find(l => l.child === id)?.parents[0];
       const next = layout.nodes.get(other);
       if (next && (Math.abs(next.x - n.x) + BOX_W) * scale <= v.w - 18)
         nx -= (next.x - n.x) / 2 * scale;
     }
     let ny = v.top + v.h / 2 - (n.y + BOX_H / 2) * scale;
-    if (adjacent && !route && line !== WHOLE) {
+    if (adjacent && !route) {
       // When a jump lands near the edge, use spare space for relatives.
       const width = layout.width * scale, height = layout.height * scale;
       const pad = Math.min(40, v.h * .1);
@@ -150,7 +150,9 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, in
     const linked = (a, b) => pathEdges.has(a + "|" + b);
 
     for (const entry of childLineEls) {
-      const isGold = entry.parents.some((p) => linked(p, entry.child));
+      const isGold = entry.children
+        ? entry.parents.some((p) => entry.children.some((c) => linked(p, c)))
+        : entry.parents.some((p) => linked(p, entry.child));
       if (isGold !== entry.isGold) {
         entry.isGold = isGold;
         entry.el.setAttribute("class", isGold ? "gold" : "plain");
@@ -202,7 +204,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, in
     } else {
       const key = line + "|" + JSON.stringify(shown.data);
       if (key !== layoutKey) {
-        layout = byLine ? layoutLine(shown.data,line) : layoutTree(shown.data);
+        layout = byLine ? layoutLine(shown.data, line) : layoutWholeTree(shown.data);
         layoutKey = key;
       }
     }
@@ -221,7 +223,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, in
     for (const l of layout.lines.childLines) {
       const el = polyline(l.points, "plain");
       layerPlain.append(el);
-      childLineEls.push({ parents: l.parents, child: l.child, el, isGold: null });
+      childLineEls.push({ parents: l.parents, child: l.child, children: l.children || null, el, isGold: null });
     }
     for (const l of layout.lines.spouseLines) {
       const el = polyline(l.points, "plain");
@@ -327,8 +329,8 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, in
       const count = group.ids.length;
       const frame = document.createElement("div");
       frame.className = "branch-frame";
-      frame.style.left = part.x - pad + "px";
-      frame.style.top = -FRAME_TOP + "px";
+      frame.style.left = (part.x || 0) - pad + "px";
+      frame.style.top = (part.y || 0) - FRAME_TOP + "px";
       frame.style.width = part.width + pad * 2 + "px";
       frame.style.height = part.height + FRAME_TOP + pad + 4 + "px";
       const label = document.createElement("span");
@@ -620,11 +622,24 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, in
       scale = clamp(Math.min(fit, 1), floor, MAX_SCALE);
       if (scale > fit && focus && layout.nodes.has(focus)) {
         const n = layout.nodes.get(focus);
-        if (x1 - x0 > (v.w - 2*m)/scale) {
-          tx = clamp(v.w/2 - (n.x + BOX_W/2)*scale, v.w - m - x1*scale, m - x0*scale);
-        } else tx = v.w/2 - ((x0 + x1)/2)*scale;
-        ty = v.top + v.h/2 - ((y1-y0)*scale > v.h - 2*m ? n.y + BOX_H/2 : (y0+y1)/2)*scale;
-        return apply({animate});
+        const pad = Math.min(40, v.h * 0.1);
+        if (x1 - x0 > (v.w - 2 * m) / scale) {
+          let targetTx = v.w / 2 - (n.x + BOX_W / 2) * scale;
+          if (!route && v.w < 700) {
+            const edge = layout.lines.childLines.find((l) => l.child && l.parents.includes(focus));
+            const other = edge?.child || layout.lines.childLines.find((l) => l.child === focus)?.parents[0];
+            const next = layout.nodes.get(other);
+            if (next && (Math.abs(next.x - n.x) + BOX_W) * scale <= v.w - 18)
+              targetTx -= ((next.x - n.x) / 2) * scale;
+          }
+          tx = clamp(targetTx, v.w - m - x1 * scale, m - x0 * scale);
+        } else tx = v.w / 2 - ((x0 + x1) / 2) * scale;
+        if ((y1 - y0) * scale > v.h - 2 * pad) {
+          ty = clamp(v.top + v.h / 2 - (n.y + BOX_H / 2) * scale, v.top + v.h - pad - y1 * scale, v.top + pad - y0 * scale);
+        } else {
+          ty = v.top + v.h / 2 - ((y0 + y1) / 2) * scale;
+        }
+        return apply({ animate });
       }
       tx = v.w / 2 - ((x0 + x1) / 2) * scale;
       ty = v.top + v.h / 2 - ((y0 + y1) / 2) * scale;
