@@ -49,7 +49,7 @@ export function showEdit(id) {
 
   // ---- Name and gender ----
   const field = (name, label, value) => {
-    const input = h("input", { name, value, autocomplete: "off", autocapitalize: "words", spellcheck: "false" });
+    const input = h("input", { name, value, dir: "auto", autocomplete: "off", autocapitalize: "words", spellcheck: "false" });
     input.addEventListener("input", update);
     return { input, el: h("label", { class: "field" }, h("span", { class: "field-label" }, label), input) };
   };
@@ -72,7 +72,7 @@ export function showEdit(id) {
       li.classList.toggle("removed", gone);
       li.replaceChildren(
         h("span", { class: "row-text" },
-          h("span", { class: "row-name" }, store.fullName(other)),
+          h("span", { class: "row-name", dir: "auto" }, store.fullName(other)),
           h("span", { class: "row-sub" },
             gone ? "Will be unlinked when you save. They stay in the tree."
               : isSpouse ? spouseWord(other, nowFormer) : sub)),

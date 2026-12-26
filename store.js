@@ -23,7 +23,101 @@ const RECOVERY_KEY = "familyTree.beforeImport.v1";
 let persisted;
 let readError = false;
 let tree = load();
+let treeRev = 0;
 const listeners = new Set();
+
+const EMPTY = Object.freeze([]);
+const indexCache = new WeakMap();
+
+function bumpRev() {
+  treeRev++;
+}
+
+// Cached graph adjacency index for any tree data object.
+// Validates against the store revision (for `tree`) and array refs/lengths/endpoints
+// (for arbitrary/external data objects) so it never goes stale on mutation.
+export function index(data) {
+  if (!data || !data.people) {
+    return {
+      parents: new Map(),
+      children: new Map(),
+      spouses: new Map(),
+      parentsOf: () => EMPTY,
+      childrenOf: () => EMPTY,
+      spousesOf: () => EMPTY,
+      spouse: () => null,
+    };
+  }
+  const isTree = data === tree;
+  const parentsArr = data.parents || EMPTY;
+  const spousesArr = data.spouses || EMPTY;
+  const pLen = parentsArr.length;
+  const sLen = spousesArr.length;
+  const lastP = pLen ? parentsArr[pLen - 1] : null;
+  const lastS = sLen ? spousesArr[sLen - 1] : null;
+
+  const cached = indexCache.get(data);
+  if (cached) {
+    const sameLinks =
+      cached.people === data.people &&
+      cached.parentsArr === parentsArr &&
+      cached.pLen === pLen &&
+      cached.lastP === lastP &&
+      cached.spousesArr === spousesArr &&
+      cached.sLen === sLen &&
+      cached.lastS === lastS;
+    if (sameLinks && (isTree ? cached.isTree && cached.rev === treeRev : cached.peopleCount === Object.keys(data.people).length)) {
+      return cached.ix;
+    }
+  }
+
+  const parents = new Map();
+  const children = new Map();
+  const spouses = new Map();
+  const people = data.people;
+  const add = (map, k, v) => {
+    let list = map.get(k);
+    if (!list) { list = []; map.set(k, list); }
+    list.push(v);
+  };
+  for (let i = 0; i < pLen; i++) {
+    const l = parentsArr[i];
+    if (!people[l.parent] || !people[l.child]) continue;
+    add(parents, l.child, l.parent);
+    add(children, l.parent, l.child);
+  }
+  for (let i = 0; i < sLen; i++) {
+    const l = spousesArr[i];
+    if (!people[l.a] || !people[l.b]) continue;
+    add(spouses, l.a, { id: l.b, former: !!l.former });
+    add(spouses, l.b, { id: l.a, former: !!l.former });
+  }
+
+  const ix = {
+    parents,
+    children,
+    spouses,
+    parentsOf: (id) => parents.get(id) || EMPTY,
+    childrenOf: (id) => children.get(id) || EMPTY,
+    spousesOf: (id) => spouses.get(id) || EMPTY,
+    spouse: (a, b) => (spouses.get(a) || EMPTY).find((s) => s.id === b) || null,
+  };
+
+  indexCache.set(data, {
+    isTree,
+    rev: isTree ? treeRev : -1,
+    people: data.people,
+    peopleCount: isTree ? -1 : Object.keys(data.people).length,
+    parentsArr,
+    pLen,
+    lastP,
+    spousesArr,
+    sLen,
+    lastS,
+    ix,
+  });
+  return ix;
+}
 
 function load() {
   try {
@@ -103,18 +197,15 @@ export function allPeople() {
 }
 
 export function parentsOf(id) {
-  return tree.parents.filter((l) => l.child === id).map((l) => tree.people[l.parent]).filter(Boolean);
+  return index(tree).parentsOf(id).map((pid) => tree.people[pid]).filter(Boolean);
 }
 
 export function childrenOf(id) {
-  return tree.parents.filter((l) => l.parent === id).map((l) => tree.people[l.child]).filter(Boolean);
+  return index(tree).childrenOf(id).map((cid) => tree.people[cid]).filter(Boolean);
 }
 
 export function spousesOf(id) {
-  return tree.spouses
-    .filter((l) => l.a === id || l.b === id)
-    .map((l) => tree.people[l.a === id ? l.b : l.a])
-    .filter(Boolean);
+  return index(tree).spousesOf(id).map((s) => tree.people[s.id]).filter(Boolean);
 }
 
 // Children of `parentId` who have no other parent added yet and could be linked
@@ -142,7 +233,7 @@ export function markNotParent(parentId, childIds) {
 
 // Words for how `otherId` is linked to `id` as a spouse: "Wife", "Former husband".
 export function spouseWord(id, otherId) {
-  const link = tree.spouses.find((l) => (l.a === id && l.b === otherId) || (l.b === id && l.a === otherId));
+  const link = index(tree).spouse(id, otherId);
   const other = tree.people[otherId];
   const word = other?.gender === "m" ? "husband" : other?.gender === "f" ? "wife" : "spouse";
   return link?.former ? "Former " + word : word.charAt(0).toUpperCase() + word.slice(1);
@@ -182,7 +273,10 @@ export function lineageLabel(p) {
     cur = dad;
   }
   if (names.length < 3) return "";
-  return names.map((n, i) => (i === 0 ? n : (i === 1 && p.gender === "f" ? "bint " : "bin ") + n)).join(" ");
+  const arabic = /[\u0600-\u06FF]/.test(fullName(p)) || /[\u0600-\u06FF]/.test(names.join(" "));
+  const son = arabic ? "بن " : "bin ";
+  const daughter = arabic ? "بنت " : "bint ";
+  return names.map((n, i) => (i === 0 ? n : (i === 1 && p.gender === "f" ? daughter : son) + n)).join(" ");
 }
 
 // ---- Rules for links ----
@@ -241,6 +335,7 @@ export function addPerson({ first, father, family, gender }) {
   };
   if (!person.first) throw new Error("First name is needed.");
   tree.people[person.id] = person;
+  bumpRev();
   return person;
 }
 
@@ -248,18 +343,21 @@ export function addPerson({ first, father, family, gender }) {
 export function setMe(id) {
   if (id && !tree.people[id]) throw new Error("This person is no longer in the tree.");
   tree.meId = id || null;
+  bumpRev();
 }
 
 export function linkParent(parentId, childId) {
   const problem = checkParentLink(parentId, childId);
   if (problem) throw new Error(problem);
   tree.parents.push({ parent: parentId, child: childId });
+  bumpRev();
 }
 
 export function linkSpouse(aId, bId, former = false) {
   const problem = checkSpouseLink(aId, bId);
   if (problem) throw new Error(problem);
   tree.spouses.push({ a: aId, b: bId, former: !!former });
+  bumpRev();
 }
 
 // ---- Fixing mistakes ----
@@ -276,26 +374,32 @@ export function updatePerson(id, { first, father, family, gender, nickname }) {
   p.father = clean(father);
   p.family = clean(family);
   p.gender = gender === "m" || gender === "f" ? gender : null;
+  bumpRev();
 }
 
 export function unlinkParent(parentId, childId) {
   tree.parents = tree.parents.filter((l) => !(l.parent === parentId && l.child === childId));
+  bumpRev();
 }
 
 const isCouple = (l, a, b) => (l.a === a && l.b === b) || (l.a === b && l.b === a);
 
 export function unlinkSpouse(aId, bId) {
   tree.spouses = tree.spouses.filter((l) => !isCouple(l, aId, bId));
+  bumpRev();
 }
 
 export function isFormerSpouse(aId, bId) {
-  return !!tree.spouses.find((l) => isCouple(l, aId, bId))?.former;
+  return !!index(tree).spouse(aId, bId)?.former;
 }
 
 // former: true after a divorce or a death, false for a current marriage.
 export function setFormer(aId, bId, former) {
   const link = tree.spouses.find((l) => isCouple(l, aId, bId));
-  if (link) link.former = !!former;
+  if (link) {
+    link.former = !!former;
+    bumpRev();
+  }
 }
 
 // How many links a person has, for the warning before deleting them.
@@ -337,6 +441,7 @@ export function deletePerson(id) {
   delete tree.people[id];
   tree.parents = tree.parents.filter((l) => l.parent !== id && l.child !== id);
   tree.spouses = tree.spouses.filter((l) => l.a !== id && l.b !== id);
+  bumpRev();
 }
 
 // Runs several changes as one step: either all of them are saved, or none.
@@ -353,6 +458,7 @@ export function change(fn, note) {
       write(tree);
     } catch (err) {
       tree = JSON.parse(before);
+      bumpRev();
       throw err;
     }
     history.push({ before, note: words });
@@ -391,6 +497,7 @@ export function undo(expected = lastChange()) {
     const restored = JSON.parse(history[i].before);
     write(restored);
     tree = restored;
+    bumpRev();
     history.length = i;
     countChange();
     notify(null);
@@ -556,7 +663,7 @@ export function combined(keep, other) {
 }
 
 export function mergePeople(keep,other) {
-  return change(()=>{tree = combined(keep,other);},
+  return change(()=>{tree = combined(keep,other); bumpRev();},
     {message:"Combined two records for " + fullName(tree.people[keep]) + "."});
 }
 
@@ -591,6 +698,7 @@ export function replaceTree(newTree, restoring = false) {
     }
     write(next);
     tree = next;
+    bumpRev();
     history.length = 0;
     if (restoring) countChange();
     else markBackedUp();

@@ -10,6 +10,8 @@
 // 4. Each block is slid left or right so that children sit under their parents,
 //    without any boxes overlapping.
 
+import { index } from "./store.js";
+
 export const BOX_W = 150;
 export const BOX_H = 56;
 const SPOUSE_GAP = 30; // between husband and wife
@@ -658,29 +660,76 @@ function drawLines(nodes, { parentsOf, spousesOf, marriages }) {
   return { spouseLines, childLines };
 }
 
+// Minimal binary min-heap keyed on [dist, seq, id] so ties break deterministically (FIFO).
+function heapPush(heap, item) {
+  heap.push(item);
+  let i = heap.length - 1;
+  while (i > 0) {
+    const p = (i - 1) >> 1;
+    const parent = heap[p];
+    if (parent[0] < item[0] || (parent[0] === item[0] && parent[1] <= item[1])) break;
+    heap[i] = parent;
+    i = p;
+  }
+  heap[i] = item;
+}
+
+function heapPop(heap) {
+  const top = heap[0];
+  const last = heap.pop();
+  const n = heap.length;
+  if (n > 0) {
+    let i = 0;
+    while (true) {
+      const l = (i << 1) + 1;
+      const r = l + 1;
+      let best = i;
+      if (l < n && (heap[l][0] < last[0] || (heap[l][0] === last[0] && heap[l][1] < last[1]))) best = l;
+      const bItem = best === i ? last : heap[best];
+      if (r < n && (heap[r][0] < bItem[0] || (heap[r][0] === bItem[0] && heap[r][1] < bItem[1]))) best = r;
+      if (best === i) break;
+      heap[i] = heap[best];
+      i = best;
+    }
+    heap[i] = last;
+  }
+  return top;
+}
+
 // The shortest chain of links between two people, as a list of ids.
-// Blood links are preferred over marriages when both are about as short.
-export function pathBetween(data, fromId, toId) {
+// Blood links (weight 10) are preferred over marriages (weight 13, exact 1:1.3 ratio)
+// when both are about as short.
+export function pathBetween(data, fromId, toId, ix = index(data)) {
   if (!fromId || !toId || !data.people[fromId] || !data.people[toId]) return [];
   if (fromId === toId) return [fromId];
-  const edges = new Map(Object.keys(data.people).map((id) => [id, []]));
-  const add = (a, b, cost) => { edges.get(a)?.push([b, cost]); edges.get(b)?.push([a, cost]); };
-  for (const l of data.parents) if (edges.has(l.parent) && edges.has(l.child)) add(l.parent, l.child, 1);
-  for (const l of data.spouses) if (edges.has(l.a) && edges.has(l.b)) add(l.a, l.b, 1.3);
   const dist = new Map([[fromId, 0]]);
   const prev = new Map();
   const done = new Set();
-  while (true) {
-    let cur = null;
-    for (const [id, d] of dist) if (!done.has(id) && (cur === null || d < dist.get(cur))) cur = id;
-    if (cur === null) return [];
+  const heap = [[0, 0, fromId]];
+  let seq = 1;
+  const relax = (cur, base, n, cost) => {
+    if (done.has(n)) return;
+    const d = base + cost;
+    const old = dist.get(n);
+    if (old === undefined || d < old) {
+      dist.set(n, d);
+      prev.set(n, cur);
+      heapPush(heap, [d, seq++, n]);
+    }
+  };
+  while (heap.length) {
+    const [d, , cur] = heapPop(heap);
+    if (done.has(cur)) continue;
     if (cur === toId) break;
     done.add(cur);
-    for (const [n, cost] of edges.get(cur)) {
-      const d = dist.get(cur) + cost;
-      if (!dist.has(n) || d < dist.get(n)) { dist.set(n, d); prev.set(n, cur); }
-    }
+    const parents = ix.parentsOf(cur);
+    for (let i = 0; i < parents.length; i++) relax(cur, d, parents[i], 10);
+    const children = ix.childrenOf(cur);
+    for (let i = 0; i < children.length; i++) relax(cur, d, children[i], 10);
+    const spouses = ix.spousesOf(cur);
+    for (let i = 0; i < spouses.length; i++) relax(cur, d, spouses[i].id, 13);
   }
+  if (!prev.has(toId)) return [];
   const path = [toId];
   while (path[0] !== fromId) path.unshift(prev.get(path[0]));
   return path;

@@ -109,7 +109,7 @@ function checkTree() {
     closeSheet();
     visit(p.id);
   };
-  const row = p => h("button",{class:"text-btn",onclick:()=>openPerson(p)},store.fullName(p));
+  const row = p => h("button",{class:"text-btn",dir:"auto",onclick:()=>openPerson(p)},store.fullName(p));
   const group = people => {
     const chosen = new Set();
     const review = h("button",{class:"btn small",disabled:true,onclick:()=>{
@@ -138,8 +138,10 @@ function checkTree() {
       }),review);
   };
   openSheet(h("div",{},
-    h("button",{class:"text-btn",onclick:showMenu},"Back to menu"),
-    h("h2",{},"Check tree"),
+    h("div",{class:"form-bar"},
+      h("button",{type:"button",class:"text-btn plain","aria-label":"Back to menu",onclick:showMenu},"‹ Menu"),
+      h("h2",{class:"form-title"},"Check tree"),
+      h("span",{})),
     issue ? h("p",{class:"error"},issue) : h("p",{class:"hint"},"No conflicting links found."),
     h("h3",{},"Possible duplicates · " + duplicates.length),
     duplicates.length > 0 && h("p",{class:"hint"},"Different people can share a name. Only select two records if you know they describe the same person."),
@@ -157,8 +159,12 @@ function showHistory() {
       undoLast(note);
     }},h("span",{class:"row-text"},h("span",{class:"row-name"},note.message),
       h("span",{class:"row-sub"},i ? "Undo this and " + i + " newer changes" : "Undo last change")))));
-  openSheet(h("div",{},h("button",{class:"text-btn",onclick:showMenu},"Back to menu"),
-    h("h2",{},"Recent changes"),h("p",{class:"hint"},"Last 30 changes in this tab. A reload or import clears this list."),
+  openSheet(h("div",{},
+    h("div",{class:"form-bar"},
+      h("button",{type:"button",class:"text-btn plain","aria-label":"Back to menu",onclick:showMenu},"‹ Menu"),
+      h("h2",{class:"form-title"},"Recent changes"),
+      h("span",{})),
+    h("p",{class:"hint"},"Last 30 changes in this tab. A reload or import clears this list."),
     h("ul",{class:"rows"},rows)));
 }
 

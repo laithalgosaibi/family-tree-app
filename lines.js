@@ -9,12 +9,15 @@
 // Which line is showing is remembered on this device only, not in the family data.
 
 import { BOX_W, BOX_H } from "./layout.js";
+import { index } from "./store.js";
+import { groups } from "./branch.js";
 
 const STORAGE_KEY = "familyTree.view.v1";
 const COL = BOX_W + 90; // from one generation to the next
 const STACK_GAP = 12; // between a person and the husband or wife under them
 const GAP = 28; // between families, room for the − button too
 export const WHOLE = "all"; // the old chart: everyone at once
+const FULL_DATA = Symbol("fullData");
 
 // ---- Which line is showing (this device only) ----
 
@@ -29,30 +32,7 @@ export function saveLine(line, person) {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saved)); } catch { /* not important enough to stop the app */ }
 }
 
-// ---- Who is linked to whom ----
-
-function index(data) {
-  const parents = new Map();
-  const children = new Map();
-  const spouses = new Map();
-  const add = (map, k, v) => { if (!map.has(k)) map.set(k, []); map.get(k).push(v); };
-  for (const l of data.parents) {
-    if (!data.people[l.parent] || !data.people[l.child]) continue;
-    add(parents, l.child, l.parent);
-    add(children, l.parent, l.child);
-  }
-  for (const l of data.spouses) {
-    if (!data.people[l.a] || !data.people[l.b]) continue;
-    add(spouses, l.a, { id: l.b, former: !!l.former });
-    add(spouses, l.b, { id: l.a, former: !!l.former });
-  }
-  const get = (map, k) => map.get(k) || [];
-  return {
-    parentsOf: (id) => get(parents, id),
-    childrenOf: (id) => get(children, id),
-    spousesOf: (id) => get(spouses, id),
-  };
-}
+// ---- Who is linked to whom (uses cached index from store.js) ----
 
 const isMale = (data, id) => data.people[id]?.gender === "m";
 const isFemale = (data, id) => data.people[id]?.gender === "f";
@@ -99,12 +79,15 @@ export function membersOf(data, root, ix = index(data)) {
 }
 
 // The family data cut down to one family line, ready for fold.js and the layout.
+// Preserves a non-JSON Symbol reference to the full tree so layoutLine can attach
+// cross-line bridge metadata even after fold.view() spreads the object.
 export function lineData(data, root) {
   const { all } = membersOf(data, root);
   const people = {};
   for (const id of all) people[id] = data.people[id];
   return {
     ...data,
+    [FULL_DATA]: data[FULL_DATA] || data,
     people,
     parents: data.parents.filter((l) => people[l.parent] && people[l.child]),
     spouses: data.spouses.filter((l) => people[l.a] && people[l.b]),
@@ -116,12 +99,18 @@ export function inLine(data, root, id) {
   return membersOf(data, root).all.has(id);
 }
 
-// Someone who married into this line and has a family line of their own to see.
-export function ownLineOf(data, root, id) {
-  const ix = index(data);
+// Someone who married into this line and has a family line of their own to see
+// (either parents in the tree, or children from another union not shown on this line).
+export function ownLineOf(data, root, id, ix = index(data)) {
   const { blood, all } = membersOf(data, root, ix);
-  if (!all.has(id) || blood.has(id) || !ix.parentsOf(id).length) return null;
-  return lineFor(data, id, ix);
+  if (!all.has(id) || blood.has(id)) return null;
+  if (ix.parentsOf(id).length) {
+    const target = lineFor(data, id, ix);
+    return target && target !== root ? target : null;
+  }
+  if (!ix.childrenOf(id).some((c) => !blood.has(c))) return null;
+  const target = lineFor(data, id, ix);
+  return target && target !== root ? target : id;
 }
 
 // The smallest family line that has all these people in it, or null.
@@ -149,26 +138,31 @@ export function lineWithAll(data, ids) {
   return best?.top ?? null;
 }
 
-// The family lines to choose from: every top ancestor with someone below them.
-// Each comes with how many people are in it. Biggest first.
+// The family lines to choose from: every top ancestor with someone below them,
+// plus separate branches (including 1-person branches). Each comes with its size
+// and `unconnected` (true when disconnected from `data.meId` / main component). Biggest first.
 // A line that sits wholly inside a bigger one (a man who married in, with his children)
 // is left out, unless it is in `keep` (such as your own line).
 export function allLines(data, keep = []) {
   const ix = index(data);
+  const g = groups(data, ix);
   const all = [];
   for (const id of Object.keys(data.people)) {
-    if (ix.parentsOf(id).length || !ix.childrenOf(id).length) continue;
+    if (ix.parentsOf(id).length) continue;
+    const grp = g.groupOf.get(id);
+    const unconnected = !grp?.isMain;
+    if (!ix.childrenOf(id).length && !unconnected) continue;
     const couple = topOfCouple(data, id, ix);
-    if (couple !== id && ix.childrenOf(id).every(c => ix.childrenOf(couple).includes(c))) continue; // the couple is listed under the husband
-    all.push({ id, members: membersOf(data, id, ix).all });
+    if (couple !== id && ix.childrenOf(id).every((c) => ix.childrenOf(couple).includes(c))) continue; // the couple is listed under the husband
+    all.push({ id, members: membersOf(data, id, ix).all, unconnected });
   }
-  all.sort((a, b) => b.members.size - a.members.size);
+  all.sort((a, b) => b.members.size - a.members.size || (isMale(data, b.id) - isMale(data, a.id)));
   const out = [];
   for (const l of all) {
     const inside = out.some((big) => [...l.members].every((m) => big.members.has(m)));
     if (!inside || keep.includes(l.id)) out.push(l);
   }
-  return out.map((l) => ({ id: l.id, size: l.members.size }));
+  return out.map((l) => ({ id: l.id, size: l.members.size, unconnected: l.unconnected }));
 }
 
 // ---- Cousins who married ----
@@ -241,12 +235,13 @@ function cousinOrder(data, root, ix, blood) {
 
 // ---- Where everything goes ----
 // Returns the same shape as layoutTree in layout.js, so chart.js can draw either:
-//   nodes: Map id -> { id, x, y, married?, fold? }   (married: joined this line by marriage;
-//          fold: where the − button goes)
+//   nodes: Map id -> { id, x, y, married?, fold?, bridge? }   (married: joined this line by marriage;
+//          fold: where the − button goes; bridge: { lineId, label } when married-in spouse has own line)
 //   lines: { childLines: [{ parents, child, points }], spouseLines: [{ a, b, former, points }] }
 //   width, height, parts (always empty: separate branches are their own lines)
-export function layoutLine(data, root) {
+export function layoutLine(data, root, full = data[FULL_DATA] || data) {
   const ix = index(data);
+  const fullIx = full === data ? ix : index(full);
   const nodes = new Map();
   const childLines = [];
   const spouseLines = [];
@@ -273,15 +268,31 @@ export function layoutLine(data, root) {
     const stack = [{ id, x, y: y0 }];
     for (const s of ix.spousesOf(id)) {
       if (blood.has(s.id) || placed.has(s.id)) continue;
-      const y = y0 + stack.length * (BOX_H + STACK_GAP);
+      const spouseIdx = stack.length; // 1 for 1st spouse, 2+ for subsequent stacked spouses
+      const y = y0 + spouseIdx * (BOX_H + STACK_GAP);
       placed.add(s.id);
-      nodes.set(s.id, { id: s.id, x, y, married: true });
-      spouseLines.push({ a: id, b: s.id, former: s.former,
-        points: [[x + 24, y0 + BOX_H], [x + 24, y]] });
+      const node = { id: s.id, x, y, married: true };
+      const bridgeId = ownLineOf(full, root, s.id, fullIx);
+      if (bridgeId && bridgeId !== root) {
+        const target = full.people[bridgeId];
+        if (target) node.bridge = { lineId: bridgeId, label: target.family || target.first };
+      }
+      nodes.set(s.id, node);
+      if (spouseIdx === 1) {
+        // 1st spouse: clean short vertical segment in the gap between the two cards.
+        spouseLines.push({ a: id, b: s.id, former: s.former,
+          points: [[x + 24, y0 + BOX_H], [x + 24, y]] });
+      } else {
+        // 2nd+ spouse: route around the left gutter so the connector never crosses the 1st spouse's card.
+        const gutter = x - 10 - (spouseIdx - 2) * 6;
+        const startY = y0 + BOX_H - 12;
+        spouseLines.push({ a: id, b: s.id, former: s.former,
+          points: [[x, startY], [gutter, startY], [gutter, y + BOX_H / 2], [x, y + BOX_H / 2]] });
+      }
       stack.push({ id: s.id, x, y, former: s.former });
     }
     const last = stack[stack.length - 1];
-    nodes.get(id).fold = { x: x + BOX_W / 2, y: last.y + BOX_H };
+    nodes.get(id).fold = { x: x + BOX_W / 2, y: last.y + BOX_H + 12 };
     const stackH = last.y + BOX_H - y0;
 
     // Children, grouped by their other parent, in the order the marriages were added.

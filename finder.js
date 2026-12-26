@@ -21,6 +21,7 @@ const swapIcon = () => icon('<path d="M7 16V4M4 7l3-3 3 3M13 4v12M10 13l3 3 3-3"
 const searchIcon = () => icon('<circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.6 12.6 17 17"/>');
 const targetIcon = () => icon('<circle cx="10" cy="10" r="5.5"/><circle cx="10" cy="10" r="1.6" fill="currentColor" stroke="none"/>'
   + '<path d="M10 1.5v3M10 15.5v3M1.5 10h3M15.5 10h3"/>');
+const shareIcon = () => icon('<path d="M10 3v9M6.5 6.5 10 3l3.5 3.5M4 11.5v4.5h12v-4.5"/>');
 
 const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -53,7 +54,7 @@ export function open({ from, to } = {}) {
   if (!me && !from && to) [from, to] = [to, null]; // nobody is you: the open card's person starts in From
   from = from && store.getPerson(from) ? from : me || null;
   to = to && to !== from && store.getPerson(to) ? to : null;
-  state = { from, to, picking: !from ? "from" : to ? null : "to", query: "", mini: false, next: "from", chosen: null };
+  state = { from, to, picking: !from ? "from" : to ? null : "to", query: "", mini: false, stepIndex: 0, next: "from", chosen: null };
   document.body.classList.add("finder-on");
   panel.hidden = false;
   draw();
@@ -131,7 +132,7 @@ function swap() {
 }
 
 // The chart draws the gold line between the two, and on a Mac moves so the whole line shows.
-function follow({ move = true } = {}) {
+function follow({ move = true, focusStepId = null } = {}) {
   const chart = hooks.chart();
   if (!chart || !state) return;
   const { from, to } = state;
@@ -146,11 +147,14 @@ function follow({ move = true } = {}) {
   const compact = rel.path.length && !state.fullTree;
   if (!compact) hooks.reveal(ids);
   chart.setPair(from, to, compact ? ids : null);
+  if (focusStepId) chart.focusRouteStep?.(focusStepId);
   if (move && (wide.matches || state.mini)) {
     // Wait a moment so the panel has its final size before fitting the chart around it.
     requestAnimationFrame(() => {
-      if (state?.from === from && state.to === to)
-        chart.fitTo(ids, {floor:compact ? 0.72 : 0.25,focus:from});
+      if (state?.from === from && state.to === to) {
+        chart.fitTo(ids, {floor:compact ? 0.72 : 0.25,focus: focusStepId || from});
+        if (focusStepId) chart.centreOn(focusStepId, { animate: true });
+      }
     });
   }
 }
@@ -208,8 +212,8 @@ function pairCard(data) {
     h("span", { class: "pair-label" }, cap(name)),
     h("span", { class: "pair-text" },
       p
-        ? [h("span", { class: "pair-name" }, isMe ? "You" : fullName(p)),
-          h("span", { class: "pair-sub" }, isMe ? fullName(p) : store.parentsLabel(p) || "Parents not added yet")]
+        ? [h("span", { class: "pair-name", dir: "auto" }, isMe ? "You" : fullName(p)),
+          h("span", { class: "pair-sub", dir: "auto" }, isMe ? fullName(p) : store.parentsLabel(p) || "Parents not added yet")]
         : [h("span", { class: "pair-name empty-name" }, "Choose someone"),
           h("span", { class: "pair-sub" }, "Tap to search by name")]));
   };
@@ -228,6 +232,7 @@ function picker(data) {
   const input = h("input", {
     type: "search",
     class: "search-input",
+    dir: "auto",
     value: state.query,
     placeholder: state.picking === "from" ? "Search for From" : "Search for To",
     "aria-label": "Search by name",
@@ -273,9 +278,9 @@ function results(data) {
     const relText = rel.kind === "self" ? "You" : rel.kind === "none" ? "Not connected" : cap(rel.words);
     return h("button", { type: "button", class: "result", onclick: () => set(state.picking, id) },
       h("span", { class: "result-top" },
-        h("span", { class: "result-name" }, fullName(p)),
+        h("span", { class: "result-name", dir: "auto" }, fullName(p)),
         data.meId && h("span", { class: "result-rel" + (rel.kind === "none" ? " none" : "") }, relText)),
-      h("span", { class: "result-sub" }, extraSub || store.parentsLabel(p) || "Parents not added yet"));
+      h("span", { class: "result-sub", dir: "auto" }, extraSub || store.parentsLabel(p) || "Parents not added yet"));
   };
   if (!query) {
     const quick = [];
@@ -332,6 +337,13 @@ function answer(data) {
     return `Also ${whose(data, from)} ${o.words}` + (s ? ", " + s.charAt(0).toLowerCase() + s.slice(1) : "");
   });
 
+  const shareStatus = h("p", { class: "hint finder-share-status", role: "status" });
+  const shareBtn = h("button", {
+    type: "button",
+    class: "btn small with-icon finder-share",
+    onclick: () => shareConnectionCard(data, from, to, rel, { lead, backLine, side }, shareStatus),
+  }, shareIcon(), "Share connection");
+
   return h("div", {},
     h("section", { class: "finder-answer" },
       kicker(lead),
@@ -343,8 +355,11 @@ function answer(data) {
       state.fullTree = !state.fullTree; draw(); follow();
     }},state.fullTree ? "Show connection only" : "Show in family tree"),
     chain(data, rel),
-    !wide.matches && h("button", { type: "button", class: "btn small with-icon finder-show", onclick: showOnChart },
-      targetIcon(), "Show on the chart"));
+    h("div", { class: "finder-actions" },
+      !wide.matches && h("button", { type: "button", class: "btn small with-icon finder-show", onclick: () => showOnChart(0) },
+        targetIcon(), "Show on the chart"),
+      shareBtn),
+    shareStatus);
 }
 
 // Not connected: which of them is in a separate branch, and a possible link between the two groups.
@@ -402,25 +417,35 @@ function chain(data, rel) {
       const inner = [
         h("span", { class: "chain-dot", "aria-hidden": "true" }),
         h("span", { class: "row-text" },
-          h("span", { class: "chain-name" }, fullName(p)),
+          h("span", { class: "chain-name", dir: "auto" }, fullName(p)),
           h("span", { class: "row-sub" },
             sub,
             common.has(step.id) && h("span", { class: "tag" }, "Common ancestor"))),
       ];
-      // On a Mac, clicking a step moves the chart to them.
+      // Clicking any step highlights and focuses that person on the chart.
       return h("li", { class: "chain-step" + (end ? " end" : "") },
-        wide.matches && chart
-          ? h("button", { class: "chain-btn", onclick: () => chart.centreOn(step.id) }, inner)
-          : h("div", { class: "chain-btn" }, inner));
+        h("button", {
+          type: "button",
+          class: "chain-btn",
+          onclick: () => {
+            if (wide.matches && chart) {
+              chart.focusRouteStep?.(step.id);
+              chart.centreOn(step.id);
+            } else {
+              showOnChart(i, step.id);
+            }
+          },
+        }, inner));
     })));
 }
 
 // ---- Phone: the line on the chart, with a small bar to go back to the answer ----
 
-function showOnChart() {
+function showOnChart(stepIndex = 0, focusStepId = null) {
   state.mini = true;
+  state.stepIndex = stepIndex;
   draw();
-  follow();
+  follow({ focusStepId });
 }
 
 function drawMini(data) {
@@ -430,24 +455,255 @@ function drawMini(data) {
   const words = rel.kind === "none" ? "Not connected yet"
     : `${to === data.meId ? "You are" : pTo.first + " is"} ${whose(data, from)} ${rel.words}`;
   const ids = rel.path;
-  let position = 0;
-  const step = h("button",{class:"text-btn",onclick:()=>{
-    position = (position+1)%ids.length;
-    hooks.chart().centreOn(ids[position]);
-    step.textContent = (position+1) + " of " + ids.length + " ›";
-  }}, "1 of " + ids.length + " ›");
+  let position = Math.max(0, Math.min(state.stepIndex || 0, Math.max(0, ids.length - 1)));
+  const posLabel = h("span", { class: "mini-pos", dir: "auto" });
+  const prevBtn = h("button", { type: "button", class: "mini-step", "aria-label": "Previous step" }, "‹");
+  const nextBtn = h("button", { type: "button", class: "mini-step", "aria-label": "Next step" }, "›");
+  const updatePos = (focus = false) => {
+    state.stepIndex = position;
+    const person = data.people[ids[position]];
+    posLabel.textContent = `${position + 1} of ${ids.length}` + (person ? ` · ${person.first}` : "");
+    prevBtn.disabled = position <= 0;
+    nextBtn.disabled = position >= ids.length - 1;
+    if (focus && ids[position]) {
+      hooks.chart().focusRouteStep?.(ids[position]);
+      hooks.chart().centreOn(ids[position]);
+    }
+  };
+  prevBtn.addEventListener("click", () => {
+    if (position > 0) { position--; updatePos(true); }
+  });
+  nextBtn.addEventListener("click", () => {
+    if (position < ids.length - 1) { position++; updatePos(true); }
+  });
+  if (ids.length > 1) updatePos(false);
   panel.replaceChildren(
     h("div", { class: "mini-bar" },
-      ids.length > 1 && step,
-      h("button", { type: "button", class: "mini-text", onclick: backToAnswer },
-        kicker("Relationship"),
-        h("span", { class: "mini-words" }, words)),
-      h("button", { type: "button", class: "text-btn", onclick: backToAnswer }, "Answer"),
-      h("button", { type: "button", class: "icon-btn", "aria-label": "Close the relationship finder", onclick: hooks.onClose }, "×")));
+      h("div", { class: "mini-top" },
+        h("button", { type: "button", class: "mini-text", onclick: backToAnswer },
+          kicker("Relationship"),
+          h("span", { class: "mini-words" }, words)),
+        h("button", { type: "button", class: "text-btn", onclick: backToAnswer }, "Answer"),
+        h("button", { type: "button", class: "icon-btn", "aria-label": "Close the relationship finder", onclick: hooks.onClose }, "×")),
+      ids.length > 1 && h("div", { class: "mini-nav" }, prevBtn, posLabel, nextBtn)));
 }
 
 function backToAnswer() {
   state.mini = false;
   draw();
   panel.scrollTop = 0;
+}
+
+// ---- WhatsApp "Share connection" PNG card ----
+
+function wrapCanvasText(ctx, text, maxWidth) {
+  const words = String(text || "").split(/\s+/).filter(Boolean);
+  if (!words.length) return [""];
+  const lines = [];
+  let line = words[0];
+  for (let i = 1; i < words.length; i++) {
+    const test = line + " " + words[i];
+    if (ctx.measureText(test).width <= maxWidth) line = test;
+    else { lines.push(line); line = words[i]; }
+  }
+  lines.push(line);
+  return lines;
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+export function renderConnectionCard(data, from, to, rel, { lead, backLine, side } = {}) {
+  const fromIsMe = from === data.meId;
+  const steps = pathWithWords(data, from, rel.path);
+  const common = new Set(rel.common);
+  const W = 900;
+  const PAD = 48;
+  const SERIF = 'Georgia, "Cormorant Garamond", "Iowan Old Style", serif';
+  const SANS = '-apple-system, "Source Sans 3", "Helvetica Neue", Arial, sans-serif';
+
+  // Measure pass using an offscreen canvas.
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+
+  const headline = `${lead} ${rel.words}`;
+  ctx.font = `600 44px ${SERIF}`;
+  const headlineLines = wrapCanvasText(ctx, headline, W - PAD * 2);
+  ctx.font = `italic 24px ${SANS}`;
+  const subParts = [backLine, side].filter(Boolean);
+  const subLines = subParts.flatMap((t) => wrapCanvasText(ctx, t, W - PAD * 2));
+
+  const headerH = 92 + headlineLines.length * 54 + (subLines.length ? 16 + subLines.length * 32 : 0) + 34;
+  const stepH = 82;
+  const cardTop = headerH + 36;
+  const cardPadY = 34;
+  const cardH = cardPadY * 2 + 40 + steps.length * stepH;
+  const H = cardTop + cardH + 74;
+
+  const dpr = 2;
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  ctx.scale(dpr, dpr);
+
+  // Warm cream paper background (#f6f1e7).
+  ctx.fillStyle = "#f6f1e7";
+  ctx.fillRect(0, 0, W, H);
+
+  // Heritage green header (#193c2e).
+  ctx.fillStyle = "#193c2e";
+  ctx.fillRect(0, 0, W, headerH);
+
+  // Gold accent hairline under the header (#a67c37).
+  ctx.fillStyle = "#a67c37";
+  ctx.fillRect(0, headerH - 4, W, 4);
+
+  // Header kicker.
+  ctx.fillStyle = "#e9c98a";
+  ctx.font = `600 18px ${SANS}`;
+  ctx.textBaseline = "top";
+  ctx.fillText("FAMILY TREE  ·  CONNECTION", PAD, 38);
+
+  // Relationship headline.
+  ctx.fillStyle = "#f6f1e7";
+  ctx.font = `600 44px ${SERIF}`;
+  let y = 78;
+  for (const line of headlineLines) {
+    ctx.fillText(line, PAD, y);
+    y += 54;
+  }
+
+  // Reciprocal / side subtitle.
+  if (subLines.length) {
+    y += 10;
+    ctx.fillStyle = "#e9c98a";
+    ctx.font = `italic 23px ${SANS}`;
+    for (const line of subLines) {
+      ctx.fillText(line, PAD, y);
+      y += 32;
+    }
+  }
+
+  // Connection chain card.
+  const cardX = PAD;
+  const cardW = W - PAD * 2;
+  roundRectPath(ctx, cardX, cardTop, cardW, cardH, 16);
+  ctx.fillStyle = "#fffdf8";
+  ctx.fill();
+  ctx.strokeStyle = "#e2d8c4";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Section heading inside card.
+  ctx.fillStyle = "#8f6420";
+  ctx.font = `600 17px ${SANS}`;
+  ctx.fillText(fromIsMe ? "HOW YOU’RE CONNECTED" : "HOW THEY’RE CONNECTED", cardX + 34, cardTop + cardPadY);
+
+  const spineX = cardX + 46;
+  const firstStepY = cardTop + cardPadY + 56;
+
+  // Vertical gold spine.
+  if (steps.length > 1) {
+    ctx.strokeStyle = "#a67c37";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(spineX, firstStepY + 12);
+    ctx.lineTo(spineX, firstStepY + (steps.length - 1) * stepH + 12);
+    ctx.stroke();
+  }
+
+  // Each step in the connection chain.
+  steps.forEach((step, i) => {
+    const p = data.people[step.id];
+    const sy = firstStepY + i * stepH;
+    const isEnd = i === 0 || i === steps.length - 1;
+    const sub = i === 0 ? (fromIsMe ? "You" : "From")
+      : step.id === data.meId && !fromIsMe ? `You, ${whose(data, from)} ${step.words}`
+      : fromIsMe ? cap(step.words) : `${cap(whose(data, from))} ${step.words}`;
+
+    // Gold dot.
+    ctx.beginPath();
+    ctx.arc(spineX, sy + 12, 9, 0, Math.PI * 2);
+    ctx.fillStyle = isEnd ? "#a67c37" : "#fffdf8";
+    ctx.fill();
+    ctx.strokeStyle = "#a67c37";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Person name.
+    const textX = spineX + 28;
+    const name = fullName(p);
+    ctx.fillStyle = "#1e1d1b";
+    ctx.font = `600 28px ${SERIF}`;
+    ctx.fillText(name, textX, sy - 4, cardW - 108);
+
+    // Role subtitle + Common ancestor tag.
+    ctx.fillStyle = "#6d6a64";
+    ctx.font = `400 21px ${SANS}`;
+    const roleW = ctx.measureText(sub).width;
+    ctx.fillText(sub, textX, sy + 32, cardW - 108);
+
+    if (common.has(step.id)) {
+      const tagText = "Common ancestor";
+      ctx.font = `600 16px ${SANS}`;
+      const tagW = ctx.measureText(tagText).width + 20;
+      const tagX = Math.min(textX + roleW + 14, cardX + cardW - tagW - 24);
+      roundRectPath(ctx, tagX, sy + 31, tagW, 26, 8);
+      ctx.fillStyle = "#fbf0dc";
+      ctx.fill();
+      ctx.fillStyle = "#8f6420";
+      ctx.fillText(tagText, tagX + 10, sy + 35);
+    }
+  });
+
+  // Subtle footer.
+  ctx.fillStyle = "#8f6420";
+  ctx.font = `italic 20px ${SERIF}`;
+  ctx.textAlign = "center";
+  ctx.fillText("Family Tree", W / 2, H - 46);
+  ctx.textAlign = "left";
+
+  return canvas;
+}
+
+async function shareConnectionCard(data, from, to, rel, meta, statusEl) {
+  statusEl.textContent = "";
+  const pFrom = data.people[from];
+  const pTo = data.people[to];
+  const safe = (s) => String(s || "person").replace(/[\\/:*?"<>|]/g, "").trim() || "person";
+  const fname = `${safe(pFrom?.first)} and ${safe(pTo?.first)} connection.png`;
+  const title = `${meta.lead} ${rel.words}`;
+  try {
+    const canvas = renderConnectionCard(data, from, to, rel, meta);
+    const blob = await new Promise((resolve, reject) => {
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not create image"))), "image/png");
+    });
+    if (navigator.canShare) {
+      const file = new File([blob], fname, { type: "image/png" });
+      if (navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title, text: `${title}. ${meta.backLine || ""}`.trim() });
+          return;
+        } catch (err) {
+          if (err.name === "AbortError") return;
+          // Fall through to PNG download.
+        }
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = h("a", { href: url, download: fname, hidden: true });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    statusEl.textContent = "Connection card saved as PNG.";
+  } catch {
+    statusEl.textContent = "Could not create the connection card. Try again.";
+  }
 }

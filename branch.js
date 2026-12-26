@@ -9,30 +9,29 @@
 
 import { norm, skeleton } from "./find.js";
 import { homeId } from "./layout.js";
+import { index } from "./store.js";
 
 // Everyone joined to each other by any chain of links, as groups.
 // Returns { groupOf: Map(id -> group), groups: [{ ids, isMain }] }.
 // isMain marks the main tree: the group you are in (see homeId when nobody is you).
-export function groups(data) {
-  const near = new Map(Object.keys(data.people).map((id) => [id, []]));
-  const join = (a, b) => { if (near.has(a) && near.has(b)) { near.get(a).push(b); near.get(b).push(a); } };
-  for (const l of data.parents) join(l.parent, l.child);
-  for (const l of data.spouses) join(l.a, l.b);
-
+export function groups(data, ix = index(data)) {
+  const ids = Object.keys(data.people);
   const groupOf = new Map();
   const list = [];
   const home = homeId(data);
-  const starts = home ? [home, ...near.keys()] : [...near.keys()];
+  const starts = home ? [home, ...ids] : ids;
   for (const start of starts) {
     if (groupOf.has(start)) continue;
     const group = { ids: [], isMain: false };
     groupOf.set(start, group);
     const queue = [start];
-    while (queue.length) {
-      const id = queue.shift();
+    for (let qi = 0; qi < queue.length; qi++) {
+      const id = queue[qi];
       group.ids.push(id);
       if (id === home) group.isMain = true;
-      for (const n of near.get(id)) if (!groupOf.has(n)) { groupOf.set(n, group); queue.push(n); }
+      for (const p of ix.parentsOf(id)) if (!groupOf.has(p)) { groupOf.set(p, group); queue.push(p); }
+      for (const c of ix.childrenOf(id)) if (!groupOf.has(c)) { groupOf.set(c, group); queue.push(c); }
+      for (const s of ix.spousesOf(id)) if (!groupOf.has(s.id)) { groupOf.set(s.id, group); queue.push(s.id); }
     }
     list.push(group);
   }
@@ -72,10 +71,10 @@ const his = (p) => (p.gender === "m" ? "his" : p.gender === "f" ? "her" : "their
 
 // Could `dad` be `child`'s father? Only when the child has no father yet,
 // and has room for another parent.
-function couldBeFather(data, dad, child) {
+function couldBeFather(data, ix, dad, child) {
   if (dad.gender === "f" || !child.father || !child.family || !dad.family) return null;
   if (!sameName(dad.first, child.father) || !sameName(dad.family, child.family)) return null;
-  const ps = data.parents.filter((l) => l.child === child.id).map((l) => data.people[l.parent]).filter(Boolean);
+  const ps = ix.parentsOf(child.id).map((pid) => data.people[pid]).filter(Boolean);
   if (ps.length >= 2 || ps.some((p) => p.gender === "m" || p.gender == null)) return null;
   const exact = exactName(dad.first, child.father) && exactName(dad.family, child.family);
   return {
@@ -84,22 +83,41 @@ function couldBeFather(data, dad, child) {
   };
 }
 
+function familyKey(name) {
+  const n = norm(name).replace(/ /g, "");
+  return n ? skeleton(n) : "";
+}
+
 // Likely links between the people in `fromIds` (a separate branch) and the people in `toIds`.
 // Each one: { id, otherId, role, reason } where role says what `id` would be to `otherId`:
 // "parent" (id is otherId's father) or "child" (otherId is id's father).
 // People in your tree come first, then exact spellings before other spellings.
 export function suggestLinks(data, fromIds, toIds) {
-  const g = groups(data);
+  const ix = index(data);
+  const g = groups(data, ix);
+  const byFamily = new Map();
+  for (const b of toIds) {
+    const pb = data.people[b];
+    if (!pb || !pb.family) continue;
+    const key = familyKey(pb.family);
+    if (!key) continue;
+    let bucket = byFamily.get(key);
+    if (!bucket) { bucket = []; byFamily.set(key, bucket); }
+    bucket.push(b);
+  }
   const out = [];
   for (const a of fromIds) {
     const pa = data.people[a];
-    if (!pa) continue;
-    for (const b of toIds) {
+    if (!pa || !pa.family) continue;
+    const bucket = byFamily.get(familyKey(pa.family));
+    if (!bucket) continue;
+    const ga = g.groupOf.get(a);
+    for (const b of bucket) {
       const pb = data.people[b];
-      if (!pb || g.groupOf.get(a) === g.groupOf.get(b)) continue;
-      const down = couldBeFather(data, pa, pb);
+      if (!pb || ga === g.groupOf.get(b)) continue;
+      const down = couldBeFather(data, ix, pa, pb);
       if (down) out.push({ id: a, otherId: b, role: "parent", reason: down.reason, exact: down.exact, mine: !!g.groupOf.get(b)?.isMain });
-      const up = couldBeFather(data, pb, pa);
+      const up = couldBeFather(data, ix, pb, pa);
       if (up) out.push({ id: a, otherId: b, role: "child", reason: up.reason, exact: up.exact, mine: !!g.groupOf.get(b)?.isMain });
     }
   }

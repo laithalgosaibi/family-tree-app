@@ -37,6 +37,16 @@ export function openSheet(content) {
   sheetBody.replaceChildren(h("div", { class: "grabber", "aria-hidden": "true" }), content);
   if (!sheet.open) sheet.showModal();
   sheetBody.scrollTop = 0;
+  // Focus the first visible text/search input instead of Cancel/Close/Back,
+  // or focus the sheet container itself when there is no text input.
+  const firstInput = [...sheetBody.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([disabled])')]
+    .find((el) => !el.closest("[hidden]") && el.offsetParent !== null);
+  if (firstInput) {
+    firstInput.focus({ preventScroll: true });
+  } else {
+    sheetBody.setAttribute("tabindex", "-1");
+    sheetBody.focus({ preventScroll: true });
+  }
 }
 
 export function closeSheet() {

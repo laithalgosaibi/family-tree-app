@@ -57,6 +57,7 @@ export function showLink(id, { role = null, otherId = null } = {}) {
   const input = h("input", {
     type: "search",
     class: "search-input",
+    dir: "auto",
     placeholder: "Search by name",
     "aria-label": "Who in your tree? Search by name",
     autocomplete: "off",
@@ -99,7 +100,7 @@ export function showLink(id, { role = null, otherId = null } = {}) {
     },
     h("span", { class: "radio-dot", "aria-hidden": "true" }),
     h("span", { class: "row-text" },
-      h("span", { class: "row-name" }, fullName(o)),
+      h("span", { class: "row-name", dir: "auto" }, fullName(o)),
       h("span", { class: "link-rel" + (rel.kind === "none" ? " none" : "") }, relText),
       h("span", { class: "row-sub" }, store.parentsLabel(o) || "Parents not added yet"),
       why ? h("span", { class: "row-sub link-why" }, why) : reason && h("span", { class: "link-reason" }, reason)));
@@ -233,7 +234,7 @@ export function showLink(id, { role = null, otherId = null } = {}) {
       h("h2", { class: "form-title" }, "Link to the tree"),
       h("span", {})),
     kicker(data.meId ? "Not yet connected to you" : "Not yet connected"),
-    h("p", { class: "dup-name link-name" }, fullName(p)),
+    h("p", { class: "dup-name link-name", dir: "auto" }, fullName(p)),
     h("p", { class: "row-sub" }, store.parentsLabel(p, { full: true }) || "Parents not added yet"),
     h("p", { class: "row-sub" }, `In a separate branch · ${people(branch.count)}`),
     h("div", { class: "person-form link-form" },
