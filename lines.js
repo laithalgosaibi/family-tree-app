@@ -645,7 +645,24 @@ function parentsPortalLabel(data, parentIds, allIds) {
 // lineages by vertical proximity to their bridge), and paired clickable Jump Portals
 // for any remaining cross-lineage connection taller than MAX_CROSS_DY (420px).
 // Returns `{ nodes, width, height, lines: { childLines, spouseLines }, parts, portals }`.
+//
+// Whether two people end up far apart is only known once everyone has a place, so a jump
+// portal can turn out to be needed where no room was kept for it. When that happens the
+// tree is laid out again with room kept under those people, so a portal never covers a
+// husband's or wife's card or a fold button.
 export function layoutWholeTree(data, _collapsed) {
+  const room = new Map(); // person id -> how many more portals to keep room for
+  let result;
+  for (let pass = 0; pass < 8; pass++) {
+    const missing = new Map(); // person id -> portals that had no room this time
+    result = layoutWholePass(data, room, missing);
+    if (!missing.size) break;
+    for (const [id, n] of missing) room.set(id, (room.get(id) || 0) + n);
+  }
+  return result;
+}
+
+function layoutWholePass(data, room, missing) {
   const ids = Object.keys(data.people || {});
   if (!ids.length) {
     return { nodes: new Map(), width: 0, height: 0, lines: { childLines: [], spouseLines: [] }, parts: [], portals: [] };
@@ -713,6 +730,16 @@ export function layoutWholeTree(data, _collapsed) {
       markCol(Math.round(x / COL), y + PORTAL_H + 16);
       return slot;
     };
+    // Line from a person's card to a portal below it: straight down, or around the left
+    // side when husbands or wives are stacked in between.
+    const stubGutter = new Map(); // nodeId -> x of the free lane on the left
+    const stubTo = (n, slot) => {
+      const gutter = stubGutter.get(n.id);
+      if (gutter === undefined) return [[n.x + 24, n.y + BOX_H], [n.x + 24, slot.y]];
+      const midY = slot.y + slot.height / 2;
+      const startY = n.y + BOX_H - 6;
+      return [[n.x, startY], [gutter, startY], [gutter, midY], [slot.x, midY]];
+    };
     const claimSlot = (nodeId) => {
       let list = reservedSlots.get(nodeId);
       if (list) {
@@ -721,6 +748,7 @@ export function layoutWholeTree(data, _collapsed) {
       }
       const n = nodes.get(nodeId);
       if (!n) return null;
+      missing.set(nodeId, (missing.get(nodeId) || 0) + 1);
       // Stack cleanly below any already-claimed slot on this card so 2+ portals never collide.
       const last = list?.length ? list[list.length - 1] : null;
       const slotY = last ? last.y + last.height + 6 : n.y + BOX_H + PORTAL_GAP;
@@ -855,7 +883,8 @@ export function layoutWholeTree(data, _collapsed) {
           // If this stacked spouse ALSO has another spouse outside this stack (e.g., dense intermarriage web),
           // pre-reserve an extra below-card slot so parent portal and spouse portal never collide.
           const extraSpouses = ix.spousesOf(s.id).filter((os) => os.id !== id && compSet.has(os.id) && !drawnSpouses.has(coupleKey(s.id, os.id)));
-          for (let ei = 0; ei < extraSpouses.length; ei++) {
+          const extraRoom = extraSpouses.length + (room.get(s.id) || 0);
+          for (let ei = 0; ei < extraRoom; ei++) {
             const slotY = stackBottom + 6;
             reserveSlot(s.id, x, slotY);
             stackBottom = slotY + PORTAL_H;
@@ -870,6 +899,13 @@ export function layoutWholeTree(data, _collapsed) {
           reserveSlot(id, x, slotY);
           stackBottom = slotY + PORTAL_H;
         }
+        for (let ei = 0; ei < (room.get(id) || 0); ei++) {
+          const slotY = stackBottom + PORTAL_GAP;
+          reserveSlot(id, x, slotY);
+          stackBottom = slotY + PORTAL_H;
+        }
+        // Husbands and wives stacked in between: portals of `id` reach around them on the left.
+        if (stack.length > 1) stubGutter.set(id, x - 10 - (stack.length - 2) * 6);
 
         parentNode.fold = { x: x + BOX_W / 2, y: stackBottom + 12 };
         markCol(col, stackBottom + 24);
@@ -1016,7 +1052,7 @@ export function layoutWholeTree(data, _collapsed) {
                 height: slot.height,
                 label: parentsPortalLabel(data, parents, ids),
                 arrow: "↙",
-                stubPoints: [[cn.x + 24, cn.y + BOX_H], [cn.x + 24, slot.y]],
+                stubPoints: stubTo(cn, slot),
               });
             }
           }
@@ -1142,7 +1178,7 @@ export function layoutWholeTree(data, _collapsed) {
             label: shortLabel(data, dstId, ids),
             arrow: "↔",
             former: !!l.former,
-            stubPoints: [[srcNode.x + 24, srcNode.y + BOX_H], [srcNode.x + 24, slot.y]],
+            stubPoints: stubTo(srcNode, slot),
           });
         }
       }
