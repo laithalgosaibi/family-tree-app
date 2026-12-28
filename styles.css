@@ -507,6 +507,49 @@ body.chart-mode main {
   line-height: 1;
   pointer-events: none;
 }
+
+/* Clickable jump portals replacing long cross-family vertical wires in Whole tree */
+.jump-portal {
+  position: absolute;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border: 1px solid var(--gold);
+  border-radius: 999px;
+  background: var(--gold-soft);
+  color: var(--gold-ink);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 1px 3px var(--shadow);
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.jump-portal::before {
+  content: "";
+  position: absolute;
+  inset: -8px -4px;
+}
+.jump-portal.former { border-style: dashed; }
+.portal-arrow { flex: none; font-size: 12px; line-height: 1; }
+.portal-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jump-portal:active { background: var(--gold); color: var(--surface); }
+@media (hover: hover) {
+  .jump-portal:hover { background: var(--gold); color: var(--surface); }
+}
+.jump-portal.on-path {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: #fffdf8;
+  box-shadow: 0 2px 8px rgba(176, 125, 43, 0.35);
+}
+@media (prefers-color-scheme: dark) {
+  .jump-portal.on-path { color: #121a17; }
+}
 @media (hover: hover) { .box:hover { border-color: var(--gold); } }
 
 /* Collapse and expand: the small − under anyone with children, and +N on a folded branch */

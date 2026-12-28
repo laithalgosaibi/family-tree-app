@@ -379,6 +379,20 @@ function scrollTrailToCurrent(trail, smooth = false) {
   updateTrailFade(trail);
 }
 
+function jumpViaPortal(toId, fromId) {
+  if (!chart || !store.getPerson(toId)) return;
+  if (finder.isOpen()) closePanel();
+  if (fromId && !panelId) anchor = fromId;
+  remember();
+  closePanel();
+  if (!chart.has(toId)) revealPerson(toId);
+  anchor = toId;
+  trailTip = toId;
+  chart.select(toId);
+  drawLineBar();
+  chart.centreOn(toId, { animate: true, adjacent: true });
+}
+
 function jumpTo(id) {
   if (panelId || id === anchor) return visit(id);
   remember();
@@ -642,6 +656,7 @@ function buildChart() {
     },
     onEmpty: () => { if (!finder.isOpen()) dismissPanel(); },
     onFold: toggleFold,
+    onPortal: jumpViaPortal,
     onPanEnd: id => {
       if (!panelId && !finder.isOpen() && id !== anchor) {
         anchor = id;

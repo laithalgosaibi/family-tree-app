@@ -20,7 +20,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 // options.onSelect(id, event): a box was tapped. options.onEmpty(): empty space was tapped.
 // options.onFold(id): the − or +N button under a box was tapped.
 // options.insets(): how much of the chart is covered by the person panel { right, bottom }.
-export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, insets }) {
+export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, onPortal, insets }) {
   const world = document.createElement("div");
   world.className = "chart-world";
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -47,6 +47,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, in
   const boxEls = new Map();
   let childLineEls = [];
   let spouseLineEls = [];
+  let portalEls = [];
   let layerPlain = null;
   let layerGold = null;
   let layerBadges = null;
@@ -169,6 +170,18 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, in
         if (entry.badgeEl) entry.badgeEl.setAttribute("class", "badge " + cls);
       }
     }
+    for (const entry of portalEls) {
+      const isGold = entry.pathPairs.some(([a, b]) => linked(a, b));
+      if (isGold !== entry.isGold) {
+        entry.isGold = isGold;
+        entry.btnEl.classList.toggle("on-path", isGold);
+        if (entry.stubEl) {
+          const cls = (isGold ? "gold" : "plain") + " portal-stub" + (entry.former ? " former" : "");
+          entry.stubEl.setAttribute("class", cls);
+          (isGold ? layerGold : layerPlain).append(entry.stubEl);
+        }
+      }
+    }
     for (const [id, box] of boxEls) {
       box.classList.toggle("on-path", onPath.has(id));
       const isEnd = !!(pair && (id === pair.from || id === pair.to));
@@ -199,7 +212,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, in
           else childLines.push({ parents: [prev], child: id, points: pts });
         }
       });
-      layout = { nodes, lines:{childLines,spouseLines}, parts:[], width:BOX_W,height:route.length*(BOX_H+20) };
+      layout = { nodes, lines:{childLines,spouseLines}, parts:[], portals:[], width:BOX_W,height:route.length*(BOX_H+20) };
       layoutKey = null;
     } else {
       const key = line + "|" + JSON.stringify(shown.data);
@@ -220,6 +233,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, in
     layerBadges = document.createElementNS(SVG_NS, "g");
     childLineEls = [];
     spouseLineEls = [];
+    portalEls = [];
     for (const l of layout.lines.childLines) {
       const el = polyline(l.points, "plain");
       layerPlain.append(el);
@@ -313,6 +327,40 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, in
         }
         els.push(btn);
       }
+    }
+    for (const portal of layout.portals || []) {
+      const stubEl = portal.stubPoints?.length >= 2
+        ? polyline(portal.stubPoints, "plain portal-stub" + (portal.former ? " former" : ""))
+        : null;
+      if (stubEl) layerPlain.append(stubEl);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "jump-portal";
+      if (portal.kind) btn.classList.add("portal-" + portal.kind);
+      if (portal.former) btn.classList.add("former");
+      if (portal.id) btn.dataset.portal = portal.id;
+      btn.dataset.from = portal.fromId;
+      btn.dataset.to = portal.toId;
+      btn.style.left = portal.x + "px";
+      btn.style.top = portal.y + "px";
+      btn.style.maxWidth = (portal.width || BOX_W) + "px";
+      btn.style.height = (portal.height || 28) + "px";
+      const target = data.people[portal.toId];
+      const fullTarget = target ? [target.first, target.father, target.family].filter(Boolean).join(" ") : portal.label;
+      btn.title = `Jump to ${fullTarget}`;
+      btn.setAttribute("aria-label", `Jump to ${portal.label}`);
+      const arrow = document.createElement("span");
+      arrow.className = "portal-arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = portal.arrow || (portal.kind === "parent" ? "↙" : portal.kind === "spouse" ? "↔" : "↗");
+      const lbl = document.createElement("span");
+      lbl.className = "portal-label";
+      lbl.dir = "auto";
+      lbl.textContent = portal.label;
+      btn.append(arrow, lbl);
+      els.push(btn);
+      const pathPairs = portal.pathPairs?.length ? portal.pathPairs : [[portal.fromId, portal.toId]];
+      portalEls.push({ pathPairs, former: !!portal.former, stubEl, btnEl: btn, isGold: null });
     }
     boxes.replaceChildren(...els);
     updateHighlights();
@@ -503,9 +551,11 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, in
       e.preventDefault();
       return;
     }
+    const portalBtn = e.target.closest(".jump-portal");
     const foldBtn = e.target.closest(".fold");
     const box = e.target.closest(".box");
-    if (foldBtn) { e.stopPropagation(); onFold?.(foldBtn.dataset.fold); }
+    if (portalBtn) { e.stopPropagation(); onPortal?.(portalBtn.dataset.to, portalBtn.dataset.from); }
+    else if (foldBtn) { e.stopPropagation(); onFold?.(foldBtn.dataset.fold); }
     else if (box) onSelect(box.dataset.id, e);
     else if (!e.target.closest(".chart-controls")) onEmpty();
   }, true);
