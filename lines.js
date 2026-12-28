@@ -9,8 +9,12 @@
 // Which line is showing is remembered on this device only, not in the family data.
 
 import { BOX_W, BOX_H, homeId } from "./layout.js";
-import { index } from "./store.js";
+import { index, shortName } from "./store.js";
 import { groups } from "./branch.js";
+import { norm } from "./find.js";
+import { relationship } from "./kin.js";
+
+export { shortName };
 
 const STORAGE_KEY = "familyTree.view.v1";
 const COL = BOX_W + 90; // from one generation to the next
@@ -145,9 +149,21 @@ export function lineWithAll(data, ids) {
   return best?.top ?? null;
 }
 
+// Concise relation label for Family Bridge Hub subtitles (skip verbose multi-hop chains).
+function shortBridgeRel(data, meId, targetId, kinIx) {
+  if (!meId || !data.people[meId] || !data.people[targetId]) return "";
+  if (meId === targetId) return "you";
+  const rel = relationship(data, meId, targetId, kinIx);
+  if (rel.kind === "none" || !rel.words) return "";
+  // Keep clean 1-2 word relations (mother, grandmother, wife, aunt, uncle, first cousin) and skip "'s" chains.
+  if (rel.words.includes("'s") || rel.words.length > 22) return "";
+  return rel.words;
+}
+
 // The family lines to choose from: every top ancestor with someone below them,
-// plus separate branches (including 1-person branches). Each comes with its size
-// and `unconnected` (true when disconnected from `data.meId` / main component). Biggest first.
+// plus separate branches (including 1-person branches). Each comes with its size,
+// grouping flags (`isHome`, `connected`, `unconnected`), and marriage bridge metadata
+// (`bridges`, `marriageCount`, `bridgeSummary`) for the Family Bridge Hub. Biggest first.
 // A line that sits wholly inside a bigger one (a man who married in, with his children)
 // is left out, unless it is in `keep` (such as your own line).
 export function allLines(data, keep = []) {
@@ -161,7 +177,8 @@ export function allLines(data, keep = []) {
     if (!ix.childrenOf(id).length && !unconnected) continue;
     const couple = topOfCouple(data, id, ix);
     if (couple !== id && ix.childrenOf(id).every((c) => ix.childrenOf(couple).includes(c))) continue; // the couple is listed under the husband
-    all.push({ id, members: membersOf(data, id, ix).all, unconnected });
+    const mem = membersOf(data, id, ix);
+    all.push({ id, blood: mem.blood, members: mem.all, unconnected });
   }
   all.sort((a, b) => b.members.size - a.members.size || (isMale(data, b.id) - isMale(data, a.id)));
   const out = [];
@@ -169,7 +186,114 @@ export function allLines(data, keep = []) {
     const inside = out.some((big) => [...l.members].every((m) => big.members.has(m)));
     if (!inside || keep.includes(l.id)) out.push(l);
   }
-  return out.map((l) => ({ id: l.id, size: l.members.size, unconnected: l.unconnected }));
+
+  const home = homeId(data);
+  const homeRoot = home ? lineFor(data, home, ix) : (out[0]?.id ?? null);
+  const homeEntry = out.find((l) => l.id === homeRoot) || null;
+  const kinIx = {
+    data,
+    gender: (id) => data.people[id]?.gender || null,
+    parents: (id) => ix.parentsOf(id),
+    children: (id) => ix.childrenOf(id),
+    spouse: (a, b) => ix.spouse(a, b),
+    spouses: (id) => ix.spousesOf(id).map((s) => s.id),
+  };
+
+  return out.map((l) => {
+    const isHome = l.id === homeRoot;
+    const connected = !l.unconnected;
+    const bridges = [];
+    let marriageCount = 0;
+    if (connected) {
+      const seenVia = new Set();
+      for (const sp of data.spouses) {
+        if (!data.people[sp.a] || !data.people[sp.b]) continue;
+        const aIn = l.blood.has(sp.a);
+        const bIn = l.blood.has(sp.b);
+        if (aIn === bIn) continue; // both inside or both outside this line's blood
+        const insideId = aIn ? sp.a : sp.b;
+        const outsideId = aIn ? sp.b : sp.a;
+        const otherLine = out.find((o) => o.id !== l.id && o.blood.has(outsideId));
+        if (!otherLine) continue;
+        marriageCount++;
+        if (seenVia.has(insideId)) continue;
+        seenVia.add(insideId);
+        const viaRel = shortBridgeRel(data, data.meId, insideId, kinIx);
+        const relObj = data.meId ? relationship(data, data.meId, insideId, kinIx) : null;
+        const hops = relObj && relObj.kind !== "none" ? relObj.path.length : 99;
+        const touchesHome = !!(homeEntry && homeEntry.id !== l.id && homeEntry.blood.has(outsideId));
+        bridges.push({
+          viaId: insideId,
+          viaName: data.people[insideId].first,
+          viaRelation: viaRel,
+          otherLineId: touchesHome ? homeEntry.id : otherLine.id,
+          _home: touchesHome ? 0 : 1,
+          _hops: hops,
+        });
+      }
+      // Prefer bridges directly linking to the home line, then closest relation to meId (e.g. mother before grandfather).
+      bridges.sort((a, b) => a._home - b._home || a._hops - b._hops || (a.viaRelation ? 0 : 1) - (b.viaRelation ? 0 : 1));
+      for (const b of bridges) { delete b._home; delete b._hops; }
+    }
+    let bridgeSummary = "";
+    if (!isHome && connected) {
+      const b0 = bridges[0];
+      const countText = marriageCount === 1 ? "1 marriage" : marriageCount > 1 ? `${marriageCount} marriages` : "";
+      if (b0) {
+        const viaText = b0.viaRelation ? `via ${b0.viaRelation} ${b0.viaName}` : `via ${b0.viaName}`;
+        bridgeSummary = countText ? `${viaText} · ${countText}` : viaText;
+      } else if (countText) {
+        bridgeSummary = countText;
+      }
+    }
+    return {
+      id: l.id,
+      size: l.members.size,
+      isHome,
+      connected,
+      unconnected: l.unconnected,
+      bridges,
+      marriageCount,
+      bridgeSummary,
+    };
+  });
+}
+
+// Fast live lineage context for any person (used in Whole tree `.line-bar` and portal origin chips).
+// Returns `{ lineId, familyName, shortFamily, trail: [{ id, married }] }` or null.
+export function lineageFor(data, personId) {
+  if (!personId || !data?.people?.[personId]) return null;
+  const ix = index(data);
+  const p = data.people[personId];
+  const hasOwnBlood = ix.parentsOf(personId).length > 0 || ix.childrenOf(personId).length > 0;
+  let walkStart = personId;
+  let isMarriedLeaf = false;
+  if (!hasOwnBlood) {
+    const sp = ix.spousesOf(personId).find((s) => ix.parentsOf(s.id).length > 0 || ix.childrenOf(s.id).length > 0);
+    if (sp) { walkStart = sp.id; isMarriedLeaf = true; }
+  }
+  const trail = [];
+  const seen = new Set();
+  let cur = walkStart;
+  while (cur && !seen.has(cur) && data.people[cur]) {
+    seen.add(cur);
+    trail.unshift({ id: cur, married: false });
+    const ps = ix.parentsOf(cur);
+    if (!ps.length) break;
+    cur = ps.find((pid) => isMale(data, pid)) || ps.find((pid) => !isFemale(data, pid)) || ps[0];
+  }
+  if (isMarriedLeaf) trail.push({ id: personId, married: true });
+  const topId = trail[0]?.id || personId;
+  const lineId = topOfCouple(data, topId, ix);
+  if (lineId !== topId && data.people[lineId] && trail[0]?.id === topId) {
+    // Top couple is listed under the husband; mark root person as married-in to husband's line.
+    trail[0] = { id: topId, married: true };
+    trail.unshift({ id: lineId, married: false });
+  }
+  const rootPerson = data.people[lineId] || p;
+  const familyName = [rootPerson.first, rootPerson.family].filter(Boolean).join(" ") || rootPerson.first || "";
+  const shortFamily = rootPerson.family || rootPerson.first || "";
+  return { lineId, familyName, shortFamily, trail };
 }
 
 // ---- Cousins who married ----
@@ -294,11 +418,14 @@ function emitGroupLines(childLines, { id, other, kids, fromNode, parentNode, fir
 }
 
 // Compute the vertical bus x-coordinate for child group `gi` out of `count` groups.
-// Decreasing `mx` for lower groups ensures 2nd+ spouse stems turn downward BEFORE reaching
-// earlier groups' vertical buses, guaranteeing zero crossings even with many children.
+// Distributes lanes evenly across [x + BOX_W + 20, x + BOX_W + 66] in decreasing order
+// so even 4-6+ spouse child groups never collide on the same vertical bus.
 function busX(x, gi, count) {
   if (count <= 1) return x + BOX_W + (COL - BOX_W) / 2;
-  return x + BOX_W + Math.max(22, 58 - gi * 16);
+  const hi = 66;
+  const lo = 20;
+  const step = Math.min(16, (hi - lo) / Math.max(1, count - 1));
+  return Math.round(x + BOX_W + hi - gi * step);
 }
 
 // ---- Where everything goes ----
@@ -342,6 +469,7 @@ export function layoutLine(data, root, full = data[FULL_DATA] || data) {
       const y = y0 + spouseIdx * (BOX_H + STACK_GAP);
       placed.add(s.id);
       const node = { id: s.id, x, y, married: true };
+      if (s.former) node.former = true;
       const bridgeId = ownLineOf(full, root, s.id, fullIx);
       if (bridgeId && bridgeId !== root) {
         const target = full.people[bridgeId];
@@ -419,15 +547,33 @@ export function layoutLine(data, root, full = data[FULL_DATA] || data) {
   const height = data.people[root] ? place(root, 0, 0) : 0;
 
   // Cousins who married: both are in the line by blood, so join their two boxes
-  // with a line down the left side.
+  // cleanly without slashing across intervening boxes (even for cross-generation marriages).
   for (const l of data.spouses) {
     if (!(blood.has(l.a) && blood.has(l.b))) continue;
     const a = nodes.get(l.a);
     const b = nodes.get(l.b);
     if (!a || !b) continue;
-    const lane = Math.min(a.x, b.x) - 14;
-    spouseLines.push({ a: l.a, b: l.b, former: !!l.former,
-      points: [[a.x, a.y + BOX_H / 2], [lane, a.y + BOX_H / 2], [lane, b.y + BOX_H / 2], [b.x, b.y + BOX_H / 2]] });
+    if (a.x === b.x) {
+      const lane = a.x - 14;
+      spouseLines.push({ a: l.a, b: l.b, former: !!l.former,
+        points: [[a.x, a.y + BOX_H / 2], [lane, a.y + BOX_H / 2], [lane, b.y + BOX_H / 2], [b.x, b.y + BOX_H / 2]] });
+    } else {
+      // Different generations (e.g. first cousins once removed or Gen-2 x Gen-4):
+      // route along the empty gap above the deeper box to avoid cutting intervening columns.
+      const [leftN, rightN] = a.x < b.x ? [a, b] : [b, a];
+      const leftLane = leftN.x - 14;
+      const rightLane = rightN.x - 14;
+      const gapY = rightN.y - 12;
+      spouseLines.push({ a: l.a, b: l.b, former: !!l.former,
+        points: [
+          [leftN.x, leftN.y + BOX_H / 2],
+          [leftLane, leftN.y + BOX_H / 2],
+          [leftLane, gapY],
+          [rightLane, gapY],
+          [rightLane, rightN.y + BOX_H / 2],
+          [rightN.x, rightN.y + BOX_H / 2],
+        ] });
+    }
   }
 
   return { nodes, width, height, lines: { childLines, spouseLines }, parts: [], portals: [] };
@@ -471,15 +617,25 @@ function componentGenerations(compIds, ix, seedId) {
   return gen;
 }
 
-function shortLabel(p) {
+function shortLabel(data, id, allIds) {
+  const p = data.people[id];
   if (!p) return "";
-  return [p.first, p.family].filter(Boolean).join(" ") || p.first || "";
+  const base = [p.first, p.family].filter(Boolean).join(" ") || p.first || "";
+  const nBase = norm(base);
+  const same = allIds.filter((oid) => oid !== id && norm([data.people[oid]?.first, data.people[oid]?.family].filter(Boolean).join(" ")) === nBase);
+  if (!same.length) return base;
+  return shortName(data, id, same);
 }
 
-function parentsPortalLabel(data, parentIds) {
+function parentsPortalLabel(data, parentIds, allIds) {
   const ps = parentIds.map((id) => data.people[id]).filter(Boolean);
-  if (ps.length >= 2) return ps[0].first + " & " + ps[1].first;
-  return shortLabel(ps[0]);
+  if (ps.length >= 2) {
+    const a = ps[0], b = ps[1];
+    const base = a.first + " & " + b.first;
+    // If another couple or person makes this ambiguous, include family/father via shortName.
+    return base;
+  }
+  return ps[0] ? shortLabel(data, ps[0].id, allIds) : "";
 }
 
 // Left-to-right whole-tree layout: places every person in `data.people` exactly once,
@@ -558,13 +714,21 @@ export function layoutWholeTree(data, _collapsed) {
       return slot;
     };
     const claimSlot = (nodeId) => {
-      const list = reservedSlots.get(nodeId);
+      let list = reservedSlots.get(nodeId);
       if (list) {
         const free = list.find((s) => !s.used);
         if (free) { free.used = true; return free; }
       }
       const n = nodes.get(nodeId);
-      return n ? { x: n.x, y: n.y + BOX_H + PORTAL_GAP, width: BOX_W, height: PORTAL_H, used: true } : null;
+      if (!n) return null;
+      // Stack cleanly below any already-claimed slot on this card so 2+ portals never collide.
+      const last = list?.length ? list[list.length - 1] : null;
+      const slotY = last ? last.y + last.height + 6 : n.y + BOX_H + PORTAL_GAP;
+      const slot = { x: n.x, y: slotY, width: BOX_W, height: PORTAL_H, used: true };
+      if (!list) { list = []; reservedSlots.set(nodeId, list); }
+      list.push(slot);
+      markCol(Math.round(n.x / COL), slotY + PORTAL_H + 16);
+      return slot;
     };
 
     // Count unplaced descendants of `startId` (bounded) to judge whether a person's subtree
@@ -644,6 +808,7 @@ export function layoutWholeTree(data, _collapsed) {
           const y = stackBottom + STACK_GAP;
           placed.add(s.id);
           const node = { id: s.id, x, y, married: true };
+          if (s.former) node.former = true;
           const bridgeId = ownLineOf(full, rootId, s.id, fullIx);
           if (bridgeId && bridgeId !== rootId) {
             const target = full.people[bridgeId];
@@ -684,6 +849,14 @@ export function layoutWholeTree(data, _collapsed) {
             }
           } else if (hasFarPlacedParents) {
             const slotY = stackBottom + PORTAL_GAP;
+            reserveSlot(s.id, x, slotY);
+            stackBottom = slotY + PORTAL_H;
+          }
+          // If this stacked spouse ALSO has another spouse outside this stack (e.g., dense intermarriage web),
+          // pre-reserve an extra below-card slot so parent portal and spouse portal never collide.
+          const extraSpouses = ix.spousesOf(s.id).filter((os) => os.id !== id && compSet.has(os.id) && !drawnSpouses.has(coupleKey(s.id, os.id)));
+          for (let ei = 0; ei < extraSpouses.length; ei++) {
+            const slotY = stackBottom + 6;
             reserveSlot(s.id, x, slotY);
             stackBottom = slotY + PORTAL_H;
           }
@@ -822,7 +995,7 @@ export function layoutWholeTree(data, _collapsed) {
               width: BOX_W,
               maxWidth: BOX_W,
               height: PORTAL_H,
-              label: shortLabel(data.people[childId]),
+              label: shortLabel(data, childId, ids),
               arrow: "↗",
               stubPoints: [[ox, oy], [localMx, oy], [localMx, pMidY], [px, pMidY]],
             });
@@ -841,7 +1014,7 @@ export function layoutWholeTree(data, _collapsed) {
                 width: slot.width,
                 maxWidth: slot.width,
                 height: slot.height,
-                label: parentsPortalLabel(data, parents),
+                label: parentsPortalLabel(data, parents, ids),
                 arrow: "↙",
                 stubPoints: [[cn.x + 24, cn.y + BOX_H], [cn.x + 24, slot.y]],
               });
@@ -966,7 +1139,7 @@ export function layoutWholeTree(data, _collapsed) {
             width: slot.width,
             maxWidth: slot.width,
             height: slot.height,
-            label: shortLabel(data.people[dstId]),
+            label: shortLabel(data, dstId, ids),
             arrow: "↔",
             former: !!l.former,
             stubPoints: [[srcNode.x + 24, srcNode.y + BOX_H], [srcNode.x + 24, slot.y]],

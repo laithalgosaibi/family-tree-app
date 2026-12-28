@@ -20,7 +20,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 // options.onSelect(id, event): a box was tapped. options.onEmpty(): empty space was tapped.
 // options.onFold(id): the − or +N button under a box was tapped.
 // options.insets(): how much of the chart is covered by the person panel { right, bottom }.
-export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, onPortal, insets }) {
+export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, onPortal, onViewportChange, insets }) {
   const world = document.createElement("div");
   world.className = "chart-world";
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -48,14 +48,26 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, on
   let childLineEls = [];
   let spouseLineEls = [];
   let portalEls = [];
+  let childParentMap = new Map(); // childId -> { parentId, spouseId }
+  let parentChildrenMap = new Map(); // parentId -> ordered childId[]
   let layerPlain = null;
   let layerGold = null;
   let layerBadges = null;
+  let vpRaf = 0;
+
+  function notifyViewport() {
+    if (!onViewportChange || vpRaf) return;
+    vpRaf = requestAnimationFrame(() => {
+      vpRaf = 0;
+      if (container.isConnected) onViewportChange();
+    });
+  }
 
   function apply({ animate = false } = {}) {
     world.classList.toggle("animate", animate);
     world.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
     listeners.forEach((fn) => fn(scale));
+    notifyViewport();
   }
 
   // The part of the chart that is not covered by the panel.
@@ -222,11 +234,16 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, on
       }
     }
     const pad = 40;
-    svg.setAttribute("width", layout.width + pad * 2);
+    let minX = 0;
+    for (const l of layout.lines.spouseLines) {
+      for (const pt of l.points) if (pt[0] < minX) minX = pt[0];
+    }
+    const padLeft = Math.max(pad, Math.ceil(-minX) + 24);
+    svg.setAttribute("width", layout.width + padLeft + pad);
     svg.setAttribute("height", layout.height + pad * 2);
-    svg.style.left = -pad + "px";
+    svg.style.left = -padLeft + "px";
     svg.style.top = -pad + "px";
-    svg.setAttribute("viewBox", `${-pad} ${-pad} ${layout.width + pad * 2} ${layout.height + pad * 2}`);
+    svg.setAttribute("viewBox", `${-padLeft} ${-pad} ${layout.width + padLeft + pad} ${layout.height + pad * 2}`);
 
     layerPlain = document.createElementNS(SVG_NS, "g");
     layerGold = document.createElementNS(SVG_NS, "g");
@@ -234,10 +251,23 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, on
     childLineEls = [];
     spouseLineEls = [];
     portalEls = [];
+    childParentMap = new Map();
+    parentChildrenMap = new Map();
     for (const l of layout.lines.childLines) {
       const el = polyline(l.points, "plain");
       layerPlain.append(el);
       childLineEls.push({ parents: l.parents, child: l.child, children: l.children || null, el, isGold: null });
+      if (l.child && l.parents?.length) {
+        const pid = l.parents[0];
+        const sid = l.parents[1] || null;
+        if (!childParentMap.has(l.child)) childParentMap.set(l.child, { parentId: pid, spouseId: sid });
+        let list = parentChildrenMap.get(pid);
+        if (!list) { list = []; parentChildrenMap.set(pid, list); }
+        if (!list.includes(l.child)) list.push(l.child);
+      }
+    }
+    for (const list of parentChildrenMap.values()) {
+      list.sort((a, b) => (layout.nodes.get(a)?.y ?? 0) - (layout.nodes.get(b)?.y ?? 0));
     }
     for (const l of layout.lines.spouseLines) {
       const el = polyline(l.points, "plain");
@@ -257,14 +287,25 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, on
 
     boxEls.clear();
     const els = branchFrames();
+    const rtlRe = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
+    const firstSpouseUnder = new Map();
+    for (const s of layout.lines.spouseLines) {
+      const a = layout.nodes.get(s.a), b = layout.nodes.get(s.b);
+      if (a && b && a.x === b.x && b.y > a.y && b.y - a.y <= BOX_H + 24 && !firstSpouseUnder.has(s.a)) {
+        firstSpouseUnder.set(s.a, b);
+      }
+    }
     for (const n of layout.nodes.values()) {
       const p = data.people[n.id];
       const rest = [p.father, p.family].filter(Boolean).join(" ");
+      const isRtl = rtlRe.test((p.first || "") + " " + rest);
       const box = document.createElement("button");
       box.type = "button";
       box.className = "box";
+      if (isRtl) box.classList.add("rtl");
       if (n.id === meId) box.classList.add("me");
       if (n.married) box.classList.add("married-in");
+      if (n.former && n.married) box.classList.add("former-spouse");
       const end = pair ? (n.id === pair.from ? "From" : n.id === pair.to ? "To" : null) : null;
       const branch = shown.branches.get(n.id);
       if (branch) box.classList.add("folded");
@@ -275,6 +316,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, on
       const bridgeLabel = n.bridge && n.married ? (n.bridge.label || "Own family line") : null;
       box.setAttribute("aria-label", [p.first, rest].filter(Boolean).join(" ")
         + (n.id === meId ? ", you" : "")
+        + (n.former && n.married ? ", former spouse" : "")
         + (bridgeLabel ? `, ${bridgeLabel}` : ""));
       const first = document.createElement("span");
       first.className = "box-first";
@@ -294,6 +336,12 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, on
         tag.className = "box-you";
         tag.textContent = end || "You";
         box.append(tag);
+      } else if (n.former && n.married) {
+        const fm = document.createElement("span");
+        fm.className = "box-former";
+        fm.setAttribute("aria-hidden", "true");
+        fm.textContent = "Former";
+        box.append(fm);
       }
       if (n.bridge && n.married) {
         box.classList.add("has-bridge");
@@ -306,22 +354,31 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, on
       boxEls.set(n.id, box);
       els.push(box);
 
-      // The small button under anyone with children: − folds them away, +N opens them again.
-      // In a family line, the − sits with the person who is in the line by blood, not under their husband or wife.
+      // The small button under anyone with children: − folds them away, and folded branches
+      // render as rich tappable Heritage summary pills right off the card/couple edge.
       if (branch || (shown.canFold.has(n.id) && !n.married)) {
         const name = p.first;
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = branch ? "fold open-btn" : "fold";
         btn.dataset.fold = n.id;
-        btn.style.left = (n.fold ? n.fold.x : n.x + BOX_W / 2) + "px";
-        btn.style.top = (n.fold ? n.fold.y : n.y + BOX_H) + "px";
         if (branch) {
-          btn.classList.toggle("has-me", branch.hasMe);
-          btn.textContent = "+" + branch.count + (branch.hasMe ? " · you" : "");
-          btn.setAttribute("aria-label", `Open ${name}’s branch, ${branch.count} ${branch.count === 1 ? "person" : "people"}`
-            + (branch.hasMe ? ", including you" : ""));
+          const sp = firstSpouseUnder.get(n.id);
+          const pillY = sp ? (n.y + BOX_H + sp.y) / 2 : n.y + BOX_H / 2;
+          btn.style.left = (n.x + BOX_W + 14) + "px";
+          btn.style.top = pillY + "px";
+          const includesMe = !!(branch.includesMe || branch.hasMe);
+          const gens = branch.gens || 1;
+          btn.classList.toggle("has-me", includesMe);
+          btn.textContent = includesMe
+            ? `+${branch.count} · includes you ›`
+            : `+${branch.count} · ${gens === 1 ? "1 gen" : gens + " gens"} ›`;
+          btn.setAttribute("aria-label", `Expand ${name}’s branch, ${branch.count} ${branch.count === 1 ? "person" : "people"}`
+            + (gens > 1 ? `, ${gens} generations` : "")
+            + (includesMe ? ", including you" : ""));
         } else {
+          btn.style.left = (n.fold ? n.fold.x : n.x + BOX_W / 2) + "px";
+          btn.style.top = (n.fold ? n.fold.y : n.y + BOX_H) + "px";
           btn.textContent = "−";
           btn.setAttribute("aria-label", `Fold away ${name}’s branch`);
         }
@@ -364,6 +421,49 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, on
     }
     boxes.replaceChildren(...els);
     updateHighlights();
+    notifyViewport();
+  }
+
+  // Detects when a user has scrolled down a sibling list far enough that the parent couple
+  // sits above the visible area while their children remain on screen.
+  function viewportContext() {
+    if (!layout || route || pair || !parentChildrenMap.size) return null;
+    const v = visibleArea();
+    if (v.h < 80) return null;
+    const groupsVis = new Map(); // parentId -> { parentId, spouseId, indices: number[] }
+    for (const [id] of layout.nodes) {
+      const info = childParentMap.get(id);
+      if (!info) continue;
+      const b = boxOnScreen(id);
+      if (!b) continue;
+      if (b.x + b.w <= 8 || b.x >= v.w - 8 || b.y + b.h <= v.top + 8 || b.y >= v.top + v.h - 8) continue;
+      const pb = boxOnScreen(info.parentId);
+      if (!pb || pb.y + pb.h >= v.top + 12) continue; // parent is still on screen (or below)
+      const siblings = parentChildrenMap.get(info.parentId) || [];
+      const idx = siblings.indexOf(id);
+      if (idx < 0) continue;
+      let g = groupsVis.get(info.parentId);
+      if (!g) {
+        g = { parentId: info.parentId, spouseId: info.spouseId, total: siblings.length, indices: [] };
+        groupsVis.set(info.parentId, g);
+      }
+      g.indices.push(idx + 1);
+    }
+    let best = null;
+    for (const g of groupsVis.values()) {
+      if (g.total < 3 && g.indices.length < 2) continue;
+      if (!best || g.indices.length > best.indices.length || (g.indices.length === best.indices.length && g.total > best.total)) {
+        best = g;
+      }
+    }
+    if (!best) return null;
+    return {
+      parentId: best.parentId,
+      spouseId: best.spouseId,
+      firstIdx: Math.min(...best.indices),
+      lastIdx: Math.max(...best.indices),
+      total: best.total,
+    };
   }
 
   // A dashed frame around each separate branch, saying how many people are in it.
@@ -697,6 +797,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, on
     },
     centreOn,
     isCentredOn,
+    viewportContext,
     has(id) { return !!layout?.nodes.has(id); },
     zoomBy,
     setScale(s) { scale = clamp(s, MIN_SCALE, MAX_SCALE); apply(); },

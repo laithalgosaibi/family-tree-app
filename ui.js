@@ -25,6 +25,7 @@ export const kicker = (text) => h("p", { class: "kicker" }, text);
 let dirty = false;
 sheet.addEventListener("input", e => { if (e.target.type !== "search") dirty = true; });
 sheet.addEventListener("click", e => {
+  if (e.target.closest("[data-clean]")) return;
   if (e.target.closest(".seg,.link-pick,.link-actions button")) dirty = true;
 });
 export function sheetDismiss() {

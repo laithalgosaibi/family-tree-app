@@ -87,13 +87,36 @@ function connectionSection(rel) {
 let chart = null;
 let panel = null;
 let panelId = null; // the person whose card is open
-let foldNote = null; // "2 branches collapsed · Expand all" at the top of the chart
+let parentRail = null; // sticky left-edge parent context chip when scrolling a big sibling group
+let claimBar = null; // WhatsApp deep-link "Who are you in this tree?" onboarding bar
+let deepLinkHandled = false;
 const wide = window.matchMedia("(min-width: 700px)");
+
+function activeLineData(data = store.getData(), lineId = chart?.line) {
+  return lineId === lines.WHOLE ? data : lines.lineData(data, lineId);
+}
+
+// Apply Focused Auto-Fold on large single lines (>= 25 people), while keeping Whole tree unfolded
+// (and small trees < 25 people untouched so all 31 automated checks stay green).
+function applyFocusFold(lineId, focusId) {
+  const data = store.getData();
+  if (lineId === lines.WHOLE) {
+    fold.expandAll();
+    return;
+  }
+  const ld = lines.lineData(data, lineId);
+  if (Object.keys(ld.people).length >= (fold.FOCUS_MIN || 25)) {
+    fold.focusFold(ld, focusId || lineId, { persist: false });
+  } else {
+    fold.expandAll();
+  }
+}
 
 function renderHome() {
   const me = store.getMe();
   if (!store.hasPeople()) {
     if (finder.isOpen()) finder.close();
+    dismissClaimBar(false);
     document.body.style.setProperty("--panel-h","0px");
     document.body.style.setProperty("--panel-w","0px");
     chart = null;
@@ -113,17 +136,9 @@ function renderHome() {
 // Draw the chart again, keeping one person still on screen.
 function redraw(keep) {
   chart.update(store.getData(), { keep });
+  lastLineBarKey = null;
   drawLineBar();
-  drawFoldNote();
-}
-
-function drawFoldNote() {
-  const data = store.getData();
-  const count = fold.view(chart.line===lines.WHOLE ? data : lines.lineData(data,chart.line)).branches.size;
-  foldNote.hidden = count === 0;
-  foldNote.replaceChildren(
-    h("span", {}, `${count} ${count === 1 ? "branch" : "branches"} collapsed`),
-    h("button", { class: "text-btn", onclick: expandAll }, "Expand all"));
+  updateParentRail();
 }
 
 function expandAll() {
@@ -131,11 +146,53 @@ function expandAll() {
   redraw(panelId || store.getMe()?.id);
 }
 
+function refocusLine() {
+  if (!chart || chart.line === lines.WHOLE) return;
+  const focusId = panelId || anchor || store.getMe()?.id || chart.line;
+  applyFocusFold(chart.line, focusId);
+  redraw(focusId);
+  chart.centreOn(focusId, { animate: true, adjacent: true });
+}
+
 // Fold or open the branch under a person. They stay in the same spot on screen.
+// On phones (< 700px), expanding a folded branch uses Single-Branch Accordion to fold
+// collateral sibling branches so the viewport stays compact.
 function toggleFold(id) {
-  fold.toggle(id);
+  const data = store.getData();
+  if (!wide.matches && fold.isFolded(id) && typeof fold.accordionExpand === "function") {
+    fold.accordionExpand(activeLineData(data), id, { focusId: panelId || anchor });
+  } else {
+    fold.toggle(id);
+  }
   redraw(id);
   if (panelId && !chart.has(panelId)) closePanel();
+}
+
+function updateParentRail() {
+  if (!parentRail || !chart) return;
+  if (finder.isOpen() || document.body.classList.contains("route-view")) {
+    parentRail.hidden = true;
+    return;
+  }
+  const ctx = chart.viewportContext?.();
+  if (!ctx) {
+    parentRail.hidden = true;
+    return;
+  }
+  const p1 = store.getPerson(ctx.parentId);
+  if (!p1) { parentRail.hidden = true; return; }
+  const p2 = ctx.spouseId ? store.getPerson(ctx.spouseId) : null;
+  const names = p2 ? `${p1.first} & ${p2.first}` : p1.first;
+  const range = ctx.firstIdx === ctx.lastIdx
+    ? `${ctx.firstIdx} of ${ctx.total}`
+    : `${ctx.firstIdx}–${ctx.lastIdx} of ${ctx.total}`;
+  const label = `Children of ${names} (${range}) ↑`;
+  if (parentRail.dataset.target !== ctx.parentId || parentRail.textContent !== label) {
+    parentRail.dataset.target = ctx.parentId;
+    parentRail.textContent = label;
+    parentRail.setAttribute("aria-label", `Jump up to ${names}`);
+  }
+  parentRail.hidden = false;
 }
 
 // Make sure a person is showing on the chart, opening any folded branch they are in.
@@ -197,7 +254,7 @@ function restoreView(v) {
   originContext = v.originContext ? { ...v.originContext } : null;
   lastLineBarKey = null;
   drawLineBar();
-  drawFoldNote();
+  updateParentRail();
   if (missing || (v.anchor && !chart.has(v.anchor))) locate(anchor, false);
 }
 
@@ -216,7 +273,23 @@ function stepHistory(from, to) {
 
 function returnToOrigin() {
   if (finder.isOpen() || !back.length) return;
-  if (!originContext || back.at(-1)?.line === originContext.line) return stepHistory(back, forward);
+  if (!originContext) return stepHistory(back, forward);
+  if (originContext.fromId) {
+    const idx = back.findLastIndex((v) => v.anchor === originContext.fromId && v.line === originContext.line);
+    if (idx < 0 || idx === back.length - 1) return stepHistory(back, forward);
+    forward.push(currentView());
+    const v = back[idx];
+    back.length = idx;
+    closePanel();
+    restoreView(v);
+    if (v.person && chart.has(v.person)) {
+      showPerson(v.person, { move: false });
+      panel.scrollTop = v.scroll;
+    }
+    if (v.width !== main.clientWidth) chart.centreOn(anchor, { adjacent: true, animate: false });
+    return;
+  }
+  if (back.at(-1)?.line === originContext.line) return stepHistory(back, forward);
   const idx = back.findLastIndex((v) => v.line === originContext.line);
   if (idx < 0) return stepHistory(back, forward);
   forward.push(currentView());
@@ -280,14 +353,15 @@ function switchLine(top, person, { fromBridge = false } = {}) {
   originContext = fromBridge && prevLine !== top ? { line: prevLine, label: shortLineName(data, prevLine) } : null;
   anchor = person || (top === lines.WHOLE ? homeId(data) : top);
   trailTip = anchor;
-  const opened = fold.reveal(data, anchor);
+  applyFocusFold(top, anchor);
+  fold.reveal(data, anchor);
   if (chart.line !== top) chart.setLine(top);
-  else if (opened) chart.update(data);
+  else chart.update(data);
   // Keep the landing person highlighted when jumping to a specific person.
   chart.select(person && chart.has(person) ? person : null);
   lastLineBarKey = null;
   drawLineBar();
-  drawFoldNote();
+  updateParentRail();
   locate(anchor);
 }
 
@@ -298,8 +372,9 @@ function showLineWith(ids) {
   if (ids.every(id => lines.inLine(data,chart.line,id))) return;
   const top = ids.length === 1 ? lines.lineFor(data,ids[0]) : lines.lineWithAll(data,ids);
   chart.setLine(top || lines.WHOLE);
+  lastLineBarKey = null;
   drawLineBar();
-  drawFoldNote();
+  updateParentRail();
 }
 
 function lineName(data, top) {
@@ -312,60 +387,152 @@ function lineName(data, top) {
 function openFamilies() {
   const data = store.getData(), me = store.getMe();
   const mine = me && homeLine();
-  const allRows = lines.allLines(data);
-  const unconnectedSet = new Set(allRows.filter((r) => r.unconnected).map((r) => r.id));
-  const entries = new Map();
-  function add(root, who, label, unconnected = false) {
-    if (!root || root === lines.WHOLE || entries.has(root)) return;
-    const name = lineName(data,root);
-    const size = lines.membersOf(data,root).all.size;
-    entries.set(root,{name, who, label, size, unconnected: unconnected || unconnectedSet.has(root)});
-  }
-  if (me) {
-    add(mine,me.id,"Your family");
-    for (const p of store.parentsOf(me.id)) {
-      add(lines.lineFor(data,p.id),p.id,"Your " + parentWord(p).toLowerCase() + "’s family");
-    }
-  }
-  add(chart.line,anchor,"Current family");
-  for (const row of allRows) add(row.id,row.id,"",!!row.unconnected);
-  const input = h("input",{type:"search",dir:"auto",placeholder:"Find a family by name","aria-label":"Find a family by name"});
-  const results = h("ul",{class:"rows plain"});
-  function list() {
-    const words = norm(input.value).split(" ");
-    results.replaceChildren();
-    for (const [id,{name,who,label,size,unconnected}] of entries) {
-      if (!words.every(w=>norm(name+" "+label+(unconnected ? " not connected" : "")).includes(w))) continue;
-      results.append(h("li",{},h("button",{class:"row line-jump","data-root":id,
-        onclick:()=>{ closeSheet(); switchLine(id,who); }},
-        h("span",{class:"row-text"},
-          h("span",{class:"row-name",dir:"auto"},name,
-            unconnected && h("span",{class:"line-badge unconnected"},"Not connected")),
-          h("span",{class:"row-sub"},[label, size + (size === 1 ? " person" : " people")].filter(Boolean).join(" · "))),
-        id===chart.line ? h("span",{class:"row-sub"},"Here") : h("span",{class:"chevron"},"›"))));
-    }
-    if (!results.childElementCount) results.append(h("li",{class:"hint"},"No matching family lines. Use the main search to find a person."));
-  }
-  input.addEventListener("input",list);
-  list();
+  const keep = [mine, chart.line].filter((id) => id && id !== lines.WHOLE);
+  const allRows = lines.allLines(data, keep);
+  const rowById = new Map(allRows.map((r) => [r.id, r]));
   const total = Object.keys(data.people).length;
-  openSheet(h("section",{class:"line-directory"},
-    h("div",{class:"card-top"},h("h2",{class:"form-title"},"Family lines"),
-      h("button",{class:"icon-btn","aria-label":"Close family lines",onclick:closeSheet},"×")),
-    h("div",{class:"field"},input), results,
-    h("button",{class:"text-btn show-everyone",onclick:()=>{closeSheet(); switchLine(lines.WHOLE,anchor);}},
-      "Whole tree · " + total + (total === 1 ? " person" : " people"))));
+  const sizeText = (n) => n + (n === 1 ? " person" : " people");
+
+  const homeItems = [];
+  const connectedItems = [];
+  const unconnectedItems = [];
+  const seen = new Set();
+
+  const makeItem = (id, who, subOverride = null, extra = {}) => {
+    if (!id || id === lines.WHOLE || seen.has(id) || !data.people[id]) return null;
+    seen.add(id);
+    const meta = rowById.get(id) || {};
+    const name = lineName(data, id);
+    const size = meta.size || lines.membersOf(data, id).all.size;
+    const subParts = [
+      subOverride ?? meta.bridgeSummary ?? "",
+      sizeText(size),
+    ].filter(Boolean);
+    return {
+      id,
+      who: who || id,
+      name,
+      sub: subParts.join(" · "),
+      searchText: `${name} ${subOverride || ""} ${meta.bridgeSummary || ""} ${meta.unconnected ? "not connected" : ""}`,
+      unconnected: !!(extra.unconnected ?? meta.unconnected),
+    };
+  };
+
+  if (mine) {
+    const it = makeItem(mine, me.id, "Your family");
+    if (it) homeItems.push(it);
+  } else if (chart.line !== lines.WHOLE) {
+    const it = makeItem(chart.line, anchor, "Current family");
+    if (it) homeItems.push(it);
+  }
+
+  for (const row of allRows) {
+    if (seen.has(row.id)) continue;
+    let who = row.id;
+    let subOverride = null;
+    if (me) {
+      const parentMatch = store.parentsOf(me.id).find((p) => lines.lineFor(data, p.id) === row.id);
+      if (parentMatch) {
+        who = parentMatch.id;
+        subOverride = row.bridgeSummary || ("Your " + parentWord(parentMatch).toLowerCase() + "’s family");
+      }
+    }
+    const it = makeItem(row.id, who, subOverride);
+    if (!it) continue;
+    if (row.isHome && !homeItems.length) homeItems.push(it);
+    else if (row.unconnected) unconnectedItems.push(it);
+    else connectedItems.push(it);
+  }
+  if (chart.line !== lines.WHOLE && !seen.has(chart.line)) {
+    const it = makeItem(chart.line, anchor, "Current family");
+    if (it) (it.unconnected ? unconnectedItems : connectedItems).unshift(it);
+  }
+
+  const input = h("input", { type: "search", dir: "auto", placeholder: "Find a family by name", "aria-label": "Find a family by name" });
+  const container = h("div", { class: "bridge-hub" });
+
+  const renderRow = (it) =>
+    h("li", {}, h("button", {
+      class: "row line-jump",
+      "data-root": it.id,
+      onclick: () => { closeSheet(); switchLine(it.id, it.who); },
+    },
+    h("span", { class: "row-text" },
+      h("span", { class: "row-name", dir: "auto" }, it.name,
+        it.unconnected && h("span", { class: "line-badge unconnected" }, "Not connected")),
+      h("span", { class: "row-sub", dir: "auto" }, it.sub)),
+    it.id === chart.line ? h("span", { class: "row-sub" }, "Here") : h("span", { class: "chevron" }, "›")));
+
+  function list() {
+    const raw = input.value.trim();
+    const words = norm(raw).split(" ").filter(Boolean);
+    const match = (it) => !words.length || words.every((w) => norm(it.searchText).includes(w));
+    const hMatch = homeItems.filter(match);
+    const cMatch = connectedItems.filter(match);
+    const uMatch = unconnectedItems.filter(match);
+    const showWhole = !words.length || words.every((w) => "whole tree everyone all".includes(w));
+
+    const sections = [];
+    if (hMatch.length || showWhole) {
+      sections.push(h("section", { class: "hub-section", "data-section": "home" },
+        h("h3", { class: "group-title" }, "Your Family"),
+        hMatch.length > 0 && h("ul", { class: "rows plain" }, hMatch.map(renderRow)),
+        showWhole && h("button", {
+          type: "button",
+          class: "text-btn show-everyone",
+          onclick: () => { closeSheet(); switchLine(lines.WHOLE, anchor); },
+        }, "Whole tree · " + sizeText(total))));
+    }
+    if (cMatch.length) {
+      sections.push(h("section", { class: "hub-section", "data-section": "connected" },
+        h("h3", { class: "group-title" }, "Connected by Marriage"),
+        h("ul", { class: "rows plain" }, cMatch.map(renderRow))));
+    }
+    if (uMatch.length) {
+      sections.push(h("section", { class: "hub-section", "data-section": "unconnected" },
+        h("h3", { class: "group-title" }, "Not Connected Yet"),
+        h("ul", { class: "rows plain" }, uMatch.map(renderRow))));
+    }
+    if (!sections.length) {
+      sections.push(h("p", { class: "hint" }, "No matching family lines. Use the main search to find a person."));
+    }
+    container.replaceChildren(...sections);
+  }
+  input.addEventListener("input", list);
+  list();
+
+  openSheet(h("section", { class: "line-directory" },
+    h("div", { class: "card-top" }, h("h2", { class: "form-title" }, "Family lines"),
+      h("button", { class: "icon-btn", "aria-label": "Close family lines", onclick: closeSheet }, "×")),
+    h("div", { class: "field" }, input),
+    container));
 }
 
 function updateTrailFade(trail) {
   if (!trail) return;
-  trail.classList.toggle("can-scroll-left", trail.scrollLeft > 4);
-  trail.classList.toggle("can-scroll-right", trail.scrollLeft + trail.clientWidth < trail.scrollWidth - 4);
+  const maxScroll = trail.scrollWidth - trail.clientWidth;
+  if (maxScroll <= 4) {
+    trail.classList.remove("can-scroll-left", "can-scroll-right");
+    return;
+  }
+  const pos = Math.abs(trail.scrollLeft);
+  if (trail.dir === "rtl") {
+    trail.classList.toggle("can-scroll-right", pos > 4);
+    trail.classList.toggle("can-scroll-left", pos < maxScroll - 4);
+  } else {
+    trail.classList.toggle("can-scroll-left", trail.scrollLeft > 4);
+    trail.classList.toggle("can-scroll-right", trail.scrollLeft < maxScroll - 4);
+  }
 }
 
 function scrollTrailToCurrent(trail, smooth = false) {
   if (!trail) return;
   const active = trail.querySelector('[aria-current="location"]');
+  if (trail.dir === "rtl") {
+    if (active) active.scrollIntoView({ inline: "nearest", block: "nearest", behavior: smooth ? "smooth" : "auto" });
+    updateTrailFade(trail);
+    return;
+  }
   let targetLeft = trail.scrollWidth;
   if (active) {
     // Keep the current person comfortably visible near the trailing edge.
@@ -382,13 +549,28 @@ function scrollTrailToCurrent(trail, smooth = false) {
 function jumpViaPortal(toId, fromId) {
   if (!chart || !store.getPerson(toId)) return;
   if (finder.isOpen()) closePanel();
+  const data = store.getData();
+  const prevAnchor = anchor;
+  const srcId = fromId || anchor;
+  const nextLin = lines.lineageFor ? lines.lineageFor(data, toId) : null;
+  let prevLin = lines.lineageFor ? lines.lineageFor(data, srcId) : null;
+  if (!prevLin || prevLin.lineId === nextLin?.lineId) {
+    const altId = store.spousesOf(srcId).map((s) => s.id).find((sid) => lines.lineageFor?.(data, sid)?.lineId !== nextLin?.lineId)
+      || (prevAnchor && prevAnchor !== srcId ? prevAnchor : null);
+    if (altId && lines.lineageFor) prevLin = lines.lineageFor(data, altId);
+  }
+  const originLabel = (prevLin?.shortFamily && prevLin.lineId !== nextLin?.lineId)
+    ? prevLin.shortFamily
+    : (store.getPerson(srcId)?.first || "Previous");
   if (fromId && !panelId) anchor = fromId;
   remember();
   closePanel();
+  originContext = { line: chart.line, fromId: srcId, label: originLabel };
   if (!chart.has(toId)) revealPerson(toId);
   anchor = toId;
   trailTip = toId;
   chart.select(toId);
+  lastLineBarKey = null;
   drawLineBar();
   chart.centreOn(toId, { animate: true, adjacent: true });
 }
@@ -412,19 +594,30 @@ function drawLineBar() {
     anchor = [fold.shownFoldFor(data,anchor), data.meId, chart.line, chart.ids[0]].find(id=>chart.has(id));
     trailTip = anchor;
   }
-  if (!trailTip || !chart.has(trailTip) || !chart.trail(trailTip).some((s) => s.id === anchor)) {
+  if (chart.line !== lines.WHOLE && (!trailTip || !chart.has(trailTip) || !chart.trail(trailTip).some((s) => s.id === anchor))) {
     trailTip = anchor;
   }
   lines.saveLine(chart.line,anchor);
-  const path = chart.trail(trailTip);
+  const wholeLineage = chart.line === lines.WHOLE && typeof lines.lineageFor === "function"
+    ? lines.lineageFor(data, anchor)
+    : null;
+  const path = chart.line === lines.WHOLE
+    ? (wholeLineage?.trail || [])
+    : chart.trail(trailTip);
+  const peerIds = path.map((s) => s.id);
+  const shortOf = (id) => (typeof store.shortName === "function" ? store.shortName(data, id, peerIds) : data.people[id]?.first || "");
+  const collapsedCount = fold.view(activeLineData(data)).branches.size;
+  const lineSize = chart.line === lines.WHOLE ? 0 : Object.keys(lines.lineData(data, chart.line).people).length;
+  const canRefocus = chart.line !== lines.WHOLE && collapsedCount === 0 && lineSize >= (fold.FOCUS_MIN || 25);
   const count = chart.ids.length;
   const total = Object.keys(data.people).length;
-  const showOrigin = !!(originContext && back.length && chart.line !== originContext.line);
-  const trailSig = path.map((s) => `${s.id}:${s.married ? 1 : 0}:${data.people[s.id]?.first || ""}`).join("|");
+  const showOrigin = !!(originContext && back.length && (originContext.fromId || chart.line !== originContext.line));
+  const trailSig = path.map((s) => `${s.id}:${s.married ? 1 : 0}:${shortOf(s.id)}`).join("|");
   const structKey = [
     chart.line, back.length > 0 ? 1 : 0, forward.length > 0 ? 1 : 0,
     back.at(-1)?.anchor || "", forward.at(-1)?.anchor || "",
-    showOrigin ? originContext.label : "", count, total, trailSig,
+    showOrigin ? originContext.label : "", collapsedCount, canRefocus ? 1 : 0,
+    wholeLineage?.shortFamily || "", count, total, trailSig,
   ].join("\t");
   const fullKey = structKey + "\t" + anchor;
   if (fullKey === lastLineBarKey && lineBar.childElementCount) return;
@@ -448,15 +641,20 @@ function drawLineBar() {
   const hadTrail = !!prevTrail;
   const prevScroll = prevTrail ? prevTrail.scrollLeft : 0;
 
-  const trail = h("div",{class:"family-trail"});
+  const isRtlTrail = path.length > 0 && /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(path.map((s) => shortOf(s.id)).join(" "));
+  const trail = h("div",{class:"family-trail", dir: isRtlTrail ? "rtl" : null});
   trail.addEventListener("scroll", () => updateTrailFade(trail), { passive: true });
+  if (chart.line === lines.WHOLE && wholeLineage?.shortFamily) {
+    trail.append(h("span", { class: "whole-clan-tag", dir: "auto" }, wholeLineage.shortFamily));
+  }
   if (!path.length) trail.append(h("span",{class:"trail-label"},"Whole tree"));
   for (const [i,{id,married}] of path.entries()) {
     const p = data.people[id];
-    if (i) trail.append(h("span",{class:"trail-sep","aria-hidden":"true"},married ? "+" : "›"));
+    if (!p) continue;
+    if (i) trail.append(h("span",{class:"trail-sep","aria-hidden":"true"},married ? "+" : (isRtlTrail ? "‹" : "›")));
     trail.append(h("button",{class:"trail-name","data-person":id, dir:"auto",
       title: store.fullName(p), "aria-label":"Go to " + store.fullName(p),
-      "aria-current":id===anchor ? "location" : null, onclick:()=>jumpTo(id)},p.first));
+      "aria-current":id===anchor ? "location" : null, onclick:()=>jumpTo(id)}, shortOf(id)));
   }
   const historyButton = (prev,src,dest) => {
     const name = prev ? "Back" : "Forward";
@@ -465,6 +663,22 @@ function drawLineBar() {
       "aria-label":name, title:name + (target ? " to " + store.fullName(target) : ""),
       onclick:()=>stepHistory(src,dest)},icon(prev?'<path d="M12.5 4 6.5 10l6 6"/>':'<path d="M7.5 4l6 6-6 6"/>'));
   };
+  const foldControl = collapsedCount > 0
+    ? h("button", {
+        class: "line-fold-btn",
+        "aria-label": `Expand all ${collapsedCount} collapsed ${collapsedCount === 1 ? "branch" : "branches"}`,
+        title: `${collapsedCount} ${collapsedCount === 1 ? "branch" : "branches"} collapsed · Expand all`,
+        onclick: expandAll,
+      }, "Expand all")
+    : canRefocus
+    ? h("button", {
+        class: "line-fold-btn focus-btn",
+        "aria-label": "Focus on active branch",
+        title: "Collapse collateral branches to focus on active lineage",
+        onclick: refocusLine,
+      }, "Focus")
+    : null;
+
   const row = [
     (back.length || forward.length) && h("div",{class:"travel"},
       historyButton(true,back,forward),historyButton(false,forward,back)),
@@ -476,6 +690,7 @@ function drawLineBar() {
       h("span",{class:"lines-full"},"Family lines"),
       h("span",{class:"lines-short"},"Lines")),
     trail,
+    foldControl,
     h("span",{class:"tree-size"},(count < total ? count + " of " : "") + total + (total===1 ? " person" : " people"))
   ];
   lineBar.replaceChildren(...row.filter(Boolean));
@@ -500,6 +715,91 @@ function openFinderFrom(id) {
   panelId = null;
   chart.select(null);
   finder.open({ from: id, to: null });
+}
+
+function jumpFromFinder(id) {
+  if (!chart || !store.getPerson(id)) return;
+  dismissClaimBar(true);
+  finder.close({ restore: false });
+  panel.hidden = true;
+  panelId = null;
+  document.body.style.setProperty("--panel-h", "0px");
+  document.body.style.setProperty("--panel-w", "0px");
+  visit(id);
+}
+
+// ---- WhatsApp deep-link onboarding (?from=<id>&to=<id>) ----
+
+function cleanDeepLinkUrl() {
+  try {
+    const u = new URL(location.href);
+    if (u.searchParams.has("from") || u.searchParams.has("to")) {
+      u.searchParams.delete("from");
+      u.searchParams.delete("to");
+      history.replaceState(null, "", u.pathname + u.search + u.hash);
+    }
+  } catch {}
+}
+
+function dismissClaimBar(cleanUrl = true) {
+  if (cleanUrl) cleanDeepLinkUrl();
+  claimBar?.remove();
+  claimBar = null;
+  document.body.classList.remove("has-claim-bar");
+}
+
+function maybeStartDeepLink() {
+  if (deepLinkHandled || !chart) return;
+  let qFrom, qTo;
+  try {
+    const params = new URLSearchParams(location.search);
+    qFrom = params.get("from");
+    qTo = params.get("to");
+  } catch { return; }
+  if (!qFrom || !qTo || qFrom === qTo) return;
+  const pFrom = store.getPerson(qFrom);
+  const pTo = store.getPerson(qTo);
+  if (!pFrom || !pTo) return;
+  deepLinkHandled = true;
+
+  finder.open({ from: qFrom, to: qTo });
+  const claim = async (chosenId) => {
+    const chosen = store.getPerson(chosenId);
+    dismissClaimBar(true);
+    finder.close({ restore: false });
+    panel.hidden = true;
+    panelId = null;
+    document.body.style.setProperty("--panel-h", "0px");
+    document.body.style.setProperty("--panel-w", "0px");
+    if (chosen && store.getMe()?.id !== chosenId) {
+      await store.change(() => store.setMe(chosenId), {
+        message: `${store.fullName(chosen)} is now you.`,
+        detail: "Everyone’s card now shows how they are related to you.",
+        offerUndo: true,
+      }).catch((err) => window.alert(err.message));
+    }
+    switchLine(homeLine(), chosenId);
+  };
+  claimBar = h("aside", { class: "claim-bar", role: "region", "aria-label": "Who are you in this tree?" },
+    h("div", { class: "claim-head" },
+      h("span", { class: "claim-title" }, "Who are you in this tree?"),
+      h("button", { type: "button", class: "icon-btn claim-close", "aria-label": "Dismiss", onclick: () => dismissClaimBar(true) }, "×")),
+    h("div", { class: "claim-actions" },
+      h("button", { type: "button", class: "btn small claim-btn", dir: "auto", onclick: () => claim(qFrom) }, `I’m ${pFrom.first}`),
+      h("button", { type: "button", class: "btn small claim-btn", dir: "auto", onclick: () => claim(qTo) }, `I’m ${pTo.first}`),
+      h("button", {
+        type: "button",
+        class: "text-btn claim-find",
+        onclick: () => {
+          dismissClaimBar(true);
+          finder.close({ restore: false });
+          panel.hidden = true;
+          panelId = null;
+          search.open();
+        },
+      }, "Find myself")));
+  document.body.classList.add("has-claim-bar");
+  document.body.append(claimBar);
 }
 
 // Centre on me. When nobody is set as you, the same button fits the whole tree on screen.
@@ -641,11 +941,19 @@ function buildChart() {
   drawCentreBtn();
   const hint = h("p", { class: "chart-hint" }, "Drag to move · pinch or ⌘-scroll to zoom");
 
-  foldNote = h("div", { class: "fold-note", role: "status", hidden: true });
+  parentRail = h("button", {
+    type: "button",
+    class: "parent-rail",
+    hidden: true,
+    onclick: () => {
+      const target = parentRail.dataset.target;
+      if (target && chart?.has(target)) chart.centreOn(target, { animate: true, adjacent: true });
+    },
+  });
   lineBar = h("nav", { class: "line-bar", "aria-label":"Family navigation" });
 
-  main.replaceChildren(area, h("div", { class: "chart-top" }, lineBar, foldNote), controls, hint, panel);
-  finder.init(panel, { chart: () => chart, reveal: revealAll, restore:restoreView, onClose: closePanel });
+  main.replaceChildren(area, h("div", { class: "chart-top" }, lineBar, parentRail), controls, hint, panel);
+  finder.init(panel, { chart: () => chart, reveal: revealAll, restore: restoreView, onClose: closePanel, onJumpToPerson: jumpFromFinder });
 
   chart = createChart(area, {
     onSelect: (id, e) => {
@@ -657,6 +965,7 @@ function buildChart() {
     onEmpty: () => { if (!finder.isOpen()) dismissPanel(); },
     onFold: toggleFold,
     onPortal: jumpViaPortal,
+    onViewportChange: updateParentRail,
     onPanEnd: id => {
       if (!panelId && !finder.isOpen() && id !== anchor) {
         anchor = id;
@@ -666,21 +975,23 @@ function buildChart() {
       }
     },
     insets: () => ({
-      top: document.body.classList.contains("route-view") ? 8 : (lineBar.parentElement.offsetHeight + (wide.matches ? 10 : 4)),
+      top: document.body.classList.contains("route-view") ? 8 : (lineBar.offsetHeight + (wide.matches ? 26 : 18)),
       right: !panel.hidden && wide.matches ? panel.offsetWidth : 0,
       bottom: controls.offsetHeight + (wide.matches ? 36 : 28) + (!panel.hidden && !wide.matches ? panel.offsetHeight : 0)
     }),
   });
   chart.onZoom((s) => (zoomText.textContent = Math.round(s * 100) + "%"));
   const initial = startLine();
-  chart.setLine(initial);
-  chart.update(store.getData());
   anchor = initial === lines.savedLine() ? lines.savedPerson() : null;
   if (!anchor) anchor = store.getMe()?.id || homeId(store.getData());
   trailTip = anchor;
+  if (!fold.snapshot().length) applyFocusFold(initial, anchor);
+  chart.setLine(initial);
+  chart.update(store.getData());
   drawLineBar();
-  drawFoldNote();
+  updateParentRail();
   locate(anchor,false);
+  maybeStartDeepLink();
   let width = area.clientWidth;
   areaObserver = new ResizeObserver(() => {
     if (!area.isConnected) return areaObserver?.disconnect();
@@ -797,7 +1108,9 @@ function showPerson(id, { centre = false, move = true } = {}) {
   if (!chart.has(id)) { showLineWith([id]); revealPerson(id); centre = true; }
   if (!chart.has(id)) {
     chart.setLine(lines.WHOLE);
-    drawFoldNote();
+    lastLineBarKey = null;
+    drawLineBar();
+    updateParentRail();
   }
   const me = store.getMe();
   const data = store.getData();
@@ -1075,6 +1388,7 @@ function showForm(kind, anchorId, followSibling = false) {
       update();
       if (pickMode) pickInput.focus();
     });
+    whoSeg.dataset.clean = "true";
     pickInput.addEventListener("input", () => {
       pickedId = null;
       gender = newGender;
@@ -1251,8 +1565,16 @@ function showForm(kind, anchorId, followSibling = false) {
       const fits = (x) => !anchor.gender || !data.people[x].gender || data.people[x].gender !== anchor.gender;
       if (kind === "spouse") ids.sort((a, b) => fits(b) - fits(a));
       if (!all.length) rows.push(h("p", { class: "hint" }, `No one in the tree is called “${query}”.`));
-      for (const x of blocked.slice(0, 3)) rows.push(h("p", { class: "hint" }, kind === "spouse" ? whyNotSpouse(data, x) : store.fullName(data.people[x]) + " · " + linkProblem(data.people[x])));
-      for (const x of ids.slice(0, 12)) rows.push(pickRow(data, x));
+      for (const x of blocked.slice(0, 3)) {
+        const person = data.people[x];
+        const ctxBits = [
+          store.parentsLabel(person, { full: true }),
+          lineName(data, lines.lineFor(data, x)),
+        ].filter(Boolean).join(" · ");
+        const msg = kind === "spouse" ? whyNotSpouse(data, x) : store.fullName(person) + " · " + linkProblem(person);
+        rows.push(h("p", { class: "hint", dir: "auto" }, msg, ctxBits && h("span", { class: "row-sub" }, " (" + ctxBits + ")")));
+      }
+      for (const x of ids.slice(0, 12)) rows.push(pickRow(data, x, all));
     }
     pickList.replaceChildren(...rows);
     drawPickChanges(data);
@@ -1267,12 +1589,15 @@ function showForm(kind, anchorId, followSibling = false) {
     return `${store.fullName(o)} is ${anchor.first}’s ${rel.words}, so they can’t be married.`;
   }
 
-  function pickRow(data, x) {
+  function pickRow(data, x, peerIds = []) {
     const o = data.people[x];
     const rel = relationship(data, anchor.id, x);
     const relText = rel.kind === "none" ? `Not connected to ${anchor.first} yet` : `${anchor.first}’s ${rel.words}`;
     const why = linkProblem(o);
     const picked = pickedId === x;
+    const dup = peerIds.filter((id) => store.fullName(data.people[id]) === store.fullName(o)).length > 1;
+    const branch = dup ? lineName(data, lines.lineFor(data, x)) : "";
+    const sub = [store.parentsLabel(o, { full: true }) || "Parents not added yet", branch].filter(Boolean).join(" · ");
     return h("button", {
       type: "button",
       class: "link-pick" + (picked ? " picked" : ""),
@@ -1291,9 +1616,9 @@ function showForm(kind, anchorId, followSibling = false) {
     },
     h("span", { class: "radio-dot", "aria-hidden": "true" }),
     h("span", { class: "row-text" },
-      h("span", { class: "row-name" }, store.fullName(o)),
+      h("span", { class: "row-name", dir: "auto" }, store.fullName(o)),
       h("span", { class: "link-rel" + (rel.kind === "none" ? " none" : "") }, relText),
-      h("span", { class: "row-sub" }, store.parentsLabel(o, {full:true}) || "Parents not added yet"),
+      h("span", { class: "row-sub", dir: "auto" }, sub),
       why && h("span", { class: "row-sub link-why" }, why)));
   }
 

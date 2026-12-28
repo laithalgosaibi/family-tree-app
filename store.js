@@ -251,6 +251,50 @@ export function fullName(p) {
   return [p.first, p.father, p.family].filter(Boolean).join(" ");
 }
 
+// Disambiguates a person's display name against a set of peer IDs:
+// returns first name when unique among `peerIds`, otherwise `First Father`,
+// or `First Father Grandfather` when fathers also collide (common in Bahraini clans).
+export function shortName(data, personId, peerIds = []) {
+  const d = data && data.people ? data : tree;
+  const p = d.people[personId];
+  if (!p) return "";
+  const ix = index(d);
+  const fatherOf = (x) => {
+    if (x.father) return x.father;
+    const dadId = ix.parentsOf(x.id).find((pid) => d.people[pid]?.gender === "m");
+    return dadId ? d.people[dadId]?.first || "" : "";
+  };
+  const grandOf = (x) => {
+    const dadId = ix.parentsOf(x.id).find((pid) => d.people[pid]?.gender === "m");
+    const dad = dadId ? d.people[dadId] : null;
+    if (!dad) return "";
+    if (dad.father) return dad.father;
+    const gId = ix.parentsOf(dadId).find((pid) => d.people[pid]?.gender === "m");
+    return gId ? d.people[gId]?.first || "" : "";
+  };
+
+  const peers = peerIds.filter((id) => id !== personId && d.people[id]).map((id) => d.people[id]);
+  const nf = norm(p.first);
+  const sameFirst = peers.filter((o) => norm(o.first) === nf);
+  if (!sameFirst.length) return p.first;
+
+  const fat = fatherOf(p);
+  const nfat = norm(fat);
+  const sameFather = sameFirst.filter((o) => norm(fatherOf(o)) === nfat);
+  if (fat && !sameFather.length) return `${p.first} ${fat}`;
+
+  const gf = grandOf(p);
+  if (fat && gf) {
+    const ngf = norm(gf);
+    const sameGrand = sameFather.filter((o) => norm(grandOf(o)) === ngf);
+    if (!sameGrand.length) return `${p.first} ${fat} ${gf}`;
+  }
+  if (fat && gf) return `${p.first} ${fat} ${gf}`;
+  if (fat && p.family) return `${p.first} ${fat} ${p.family}`;
+  if (p.family) return `${p.first} ${p.family}`;
+  return p.first;
+}
+
 // "Son of X and Y", used wherever names could repeat.
 export function parentsLabel(p, { full = false } = {}) {
   const names = parentsOf(p.id).map((x) => (full ? fullName(x) : x.first));

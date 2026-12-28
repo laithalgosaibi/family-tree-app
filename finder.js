@@ -54,7 +54,7 @@ export function open({ from, to } = {}) {
   if (!me && !from && to) [from, to] = [to, null]; // nobody is you: the open card's person starts in From
   from = from && store.getPerson(from) ? from : me || null;
   to = to && to !== from && store.getPerson(to) ? to : null;
-  state = { from, to, picking: !from ? "from" : to ? null : "to", query: "", mini: false, stepIndex: 0, next: "from", chosen: null };
+  state = { from, to, picking: !from ? "from" : to ? null : "to", query: "", mini: false, stepIndex: 0, pathMode: "primary", next: "from", chosen: null };
   document.body.classList.add("finder-on");
   panel.hidden = false;
   draw();
@@ -63,13 +63,13 @@ export function open({ from, to } = {}) {
 }
 
 // Closes it and puts the chart back to normal. The caller hides the panel.
-export function close() {
+export function close({ restore = true } = {}) {
   if (!state) return;
   state = null;
   document.body.classList.remove("finder-on");
   panel.classList.remove("finder", "full", "mini");
   hooks.chart()?.setPair(null);
-  if (previous && hooks.chart()) hooks.restore(previous);
+  if (restore && previous && hooks.chart()) hooks.restore(previous);
   previous = null;
 }
 
@@ -119,6 +119,8 @@ function set(slot, id) {
   state.picking = null;
   state.chosen = null;
   state.query = "";
+  state.pathMode = "primary";
+  state.stepIndex = 0;
   draw();
   panel.scrollTop = 0;
   follow();
@@ -127,8 +129,22 @@ function set(slot, id) {
 function swap() {
   if (!state.to || !state.from) return;
   [state.from, state.to] = [state.to, state.from];
+  state.pathMode = "primary";
+  state.stepIndex = 0;
   draw();
   follow({ move: false });
+}
+
+function activeRoute(rel) {
+  if (state?.pathMode === "alt" && rel.altPath?.length > 1) {
+    return {
+      path: rel.altPath,
+      common: rel.altCommon || [],
+      words: rel.altWords || rel.words,
+      kind: rel.altKind || rel.kind,
+    };
+  }
+  return { path: rel.path, common: rel.common || [], words: rel.words, kind: rel.kind };
 }
 
 // The chart draws the gold line between the two, and on a Mac moves so the whole line shows.
@@ -143,8 +159,9 @@ function follow({ move = true, focusStepId = null } = {}) {
     return;
   }
   const rel = relationship(store.getData(), from, to);
-  const ids = rel.path.length ? rel.path : [from, to];
-  const compact = rel.path.length && !state.fullTree;
+  const active = activeRoute(rel);
+  const ids = active.path.length ? active.path : [from, to];
+  const compact = active.path.length && !state.fullTree;
   if (!compact) hooks.reveal(ids);
   chart.setPair(from, to, compact ? ids : null);
   if (focusStepId) chart.focusRouteStep?.(focusStepId);
@@ -337,11 +354,28 @@ function answer(data) {
     return `Also ${whose(data, from)} ${o.words}` + (s ? ", " + s.charAt(0).toLowerCase() + s.slice(1) : "");
   });
 
+  const hasAlt = !!(rel.altPath && rel.altPath.length > 1);
+  if (!hasAlt) state.pathMode = "primary";
+  const active = activeRoute(rel);
+  const pathToggle = hasAlt && h("div", { class: "path-toggle", role: "group", "aria-label": "Choose relationship path" },
+    h("button", {
+      type: "button",
+      class: "seg",
+      "aria-pressed": String(state.pathMode !== "alt"),
+      onclick: () => { state.pathMode = "primary"; state.stepIndex = 0; draw(); follow(); },
+    }, rel.kind === "marriage" ? "Marriage path" : "Direct path"),
+    h("button", {
+      type: "button",
+      class: "seg",
+      "aria-pressed": String(state.pathMode === "alt"),
+      onclick: () => { state.pathMode = "alt"; state.stepIndex = 0; draw(); follow(); },
+    }, rel.altKind === "blood" ? "Blood path" : "Other path"));
+
   const shareStatus = h("p", { class: "hint finder-share-status", role: "status" });
   const shareBtn = h("button", {
     type: "button",
     class: "btn small with-icon finder-share",
-    onclick: () => shareConnectionCard(data, from, to, rel, { lead, backLine, side }, shareStatus),
+    onclick: () => shareConnectionCard(data, from, to, rel, { lead, backLine, side, active }, shareStatus),
   }, shareIcon(), "Share connection");
 
   return h("div", {},
@@ -351,10 +385,11 @@ function answer(data) {
       h("p", { class: "finder-back" }, backLine),
       side && h("p", { class: "person-side" }, side),
       also.map((t) => h("p", { class: "person-side" }, t))),
+    pathToggle,
     wide.matches && h("button",{type:"button",class:"text-btn",onclick:()=>{
       state.fullTree = !state.fullTree; draw(); follow();
     }},state.fullTree ? "Show connection only" : "Show in family tree"),
-    chain(data, rel),
+    chain(data, rel, active),
     h("div", { class: "finder-actions" },
       !wide.matches && h("button", { type: "button", class: "btn small with-icon finder-show", onclick: () => showOnChart(0) },
         targetIcon(), "Show on the chart"),
@@ -397,12 +432,13 @@ function notConnected(data, from, to) {
 const nameOf = (data, id) => (id === data.meId ? "you" : fullName(data.people[id]));
 
 // "How you’re connected": every step from From to To, each with what they are to From.
-function chain(data, rel) {
+function chain(data, rel, active = activeRoute(rel)) {
   const { from } = state;
   const fromIsMe = from === data.meId;
-  const steps = pathWithWords(data, from, rel.path);
-  const common = new Set(rel.common);
-  const shared = sharedAncestors(data, rel).map((id) => fullName(data.people[id]));
+  const steps = pathWithWords(data, from, active.path);
+  const common = new Set(active.common);
+  const shared = sharedAncestors(data, active.kind === "blood" ? { ...rel, kind: "blood", path: active.path, common: active.common } : rel)
+    .map((id) => fullName(data.people[id]));
   const chart = hooks.chart();
   return h("section", { class: "group" },
     h("h3", { class: "group-title" }, fromIsMe ? "How you’re connected" : "How they’re connected"),
@@ -422,20 +458,27 @@ function chain(data, rel) {
             sub,
             common.has(step.id) && h("span", { class: "tag" }, "Common ancestor"))),
       ];
-      // Clicking any step highlights and focuses that person on the chart.
       return h("li", { class: "chain-step" + (end ? " end" : "") },
-        h("button", {
-          type: "button",
-          class: "chain-btn",
-          onclick: () => {
-            if (wide.matches && chart) {
-              chart.focusRouteStep?.(step.id);
-              chart.centreOn(step.id);
-            } else {
-              showOnChart(i, step.id);
-            }
-          },
-        }, inner));
+        h("div", { class: "chain-row" },
+          h("button", {
+            type: "button",
+            class: "chain-btn",
+            onclick: () => {
+              if (wide.matches && chart) {
+                chart.focusRouteStep?.(step.id);
+                chart.centreOn(step.id);
+              } else {
+                showOnChart(i, step.id);
+              }
+            },
+          }, inner),
+          hooks.onJumpToPerson && h("button", {
+            type: "button",
+            class: "chain-jump",
+            "aria-label": `Show ${fullName(p)} on chart`,
+            title: `Show ${fullName(p)} on chart`,
+            onclick: () => hooks.onJumpToPerson(step.id),
+          }, "Show on chart")));
     })));
 }
 
@@ -451,14 +494,20 @@ function showOnChart(stepIndex = 0, focusStepId = null) {
 function drawMini(data) {
   const { from, to } = state;
   const rel = relationship(data, from, to);
+  const active = activeRoute(rel);
   const pTo = data.people[to];
   const words = rel.kind === "none" ? "Not connected yet"
-    : `${to === data.meId ? "You are" : pTo.first + " is"} ${whose(data, from)} ${rel.words}`;
-  const ids = rel.path;
+    : `${to === data.meId ? "You are" : pTo.first + " is"} ${whose(data, from)} ${active.words}`;
+  const ids = active.path;
   let position = Math.max(0, Math.min(state.stepIndex || 0, Math.max(0, ids.length - 1)));
   const posLabel = h("span", { class: "mini-pos", dir: "auto" });
   const prevBtn = h("button", { type: "button", class: "mini-step", "aria-label": "Previous step" }, "‹");
   const nextBtn = h("button", { type: "button", class: "mini-step", "aria-label": "Next step" }, "›");
+  const openBtn = hooks.onJumpToPerson && h("button", {
+    type: "button",
+    class: "text-btn mini-open",
+    onclick: () => { if (ids[position]) hooks.onJumpToPerson(ids[position]); },
+  }, "Show on chart");
   const updatePos = (focus = false) => {
     state.stepIndex = position;
     const person = data.people[ids[position]];
@@ -485,7 +534,7 @@ function drawMini(data) {
           h("span", { class: "mini-words" }, words)),
         h("button", { type: "button", class: "text-btn", onclick: backToAnswer }, "Answer"),
         h("button", { type: "button", class: "icon-btn", "aria-label": "Close the relationship finder", onclick: hooks.onClose }, "×")),
-      ids.length > 1 && h("div", { class: "mini-nav" }, prevBtn, posLabel, nextBtn)));
+      ids.length > 1 && h("div", { class: "mini-nav" }, prevBtn, posLabel, openBtn, nextBtn)));
 }
 
 function backToAnswer() {
@@ -520,10 +569,12 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-export function renderConnectionCard(data, from, to, rel, { lead, backLine, side } = {}) {
+export function renderConnectionCard(data, from, to, rel, { lead, backLine, side, active } = {}) {
   const fromIsMe = from === data.meId;
-  const steps = pathWithWords(data, from, rel.path);
-  const common = new Set(rel.common);
+  const routePath = active?.path?.length ? active.path : rel.path;
+  const routeCommon = active?.common || rel.common || [];
+  const steps = pathWithWords(data, from, routePath);
+  const common = new Set(routeCommon);
   const W = 900;
   const PAD = 48;
   const SERIF = 'Georgia, "Cormorant Garamond", "Iowan Old Style", serif';
@@ -533,7 +584,7 @@ export function renderConnectionCard(data, from, to, rel, { lead, backLine, side
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
 
-  const headline = `${lead} ${rel.words}`;
+  const headline = `${lead} ${active?.words || rel.words}`;
   ctx.font = `600 44px ${SERIF}`;
   const headlineLines = wrapCanvasText(ctx, headline, W - PAD * 2);
   ctx.font = `italic 24px ${SANS}`;
@@ -662,14 +713,25 @@ export function renderConnectionCard(data, from, to, rel, { lead, backLine, side
     }
   });
 
-  // Subtle footer.
+  // Subtle footer with deep-link cue.
   ctx.fillStyle = "#8f6420";
-  ctx.font = `italic 20px ${SERIF}`;
+  ctx.font = `italic 19px ${SERIF}`;
   ctx.textAlign = "center";
-  ctx.fillText("Family Tree", W / 2, H - 46);
+  ctx.fillText("Family Tree · Open link to explore your connection", W / 2, H - 46);
   ctx.textAlign = "left";
 
   return canvas;
+}
+
+function connectionShareUrl(from, to) {
+  try {
+    const u = new URL(location.href);
+    u.searchParams.set("from", from);
+    u.searchParams.set("to", to);
+    return u.toString();
+  } catch {
+    return "";
+  }
 }
 
 async function shareConnectionCard(data, from, to, rel, meta, statusEl) {
@@ -678,7 +740,9 @@ async function shareConnectionCard(data, from, to, rel, meta, statusEl) {
   const pTo = data.people[to];
   const safe = (s) => String(s || "person").replace(/[\\/:*?"<>|]/g, "").trim() || "person";
   const fname = `${safe(pFrom?.first)} and ${safe(pTo?.first)} connection.png`;
-  const title = `${meta.lead} ${rel.words}`;
+  const title = `${meta.lead} ${meta.active?.words || rel.words}`;
+  const shareUrl = connectionShareUrl(from, to);
+  const shareText = [title + ".", meta.backLine || "", /^https?:/i.test(shareUrl) ? shareUrl : ""].filter(Boolean).join(" ");
   try {
     const canvas = renderConnectionCard(data, from, to, rel, meta);
     const blob = await new Promise((resolve, reject) => {
@@ -686,9 +750,11 @@ async function shareConnectionCard(data, from, to, rel, meta, statusEl) {
     });
     if (navigator.canShare) {
       const file = new File([blob], fname, { type: "image/png" });
+      const payload = { files: [file], title, text: shareText };
+      if (/^https?:/i.test(shareUrl)) payload.url = shareUrl;
       if (navigator.canShare({ files: [file] })) {
         try {
-          await navigator.share({ files: [file], title, text: `${title}. ${meta.backLine || ""}`.trim() });
+          await navigator.share(payload);
           return;
         } catch (err) {
           if (err.name === "AbortError") return;
