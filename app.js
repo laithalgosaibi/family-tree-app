@@ -3,13 +3,13 @@
 
 import * as store from "./store.js";
 import { createChart } from "./chart.js";
-import { h, kicker, openSheet, closeSheet, sheet, makeSegment, icon } from "./ui.js";
+import { h, kicker, openSheet, closeSheet, sheetDismiss, sheet, makeSegment, icon } from "./ui.js";
 import * as backup from "./backup.js";
 import * as edit from "./edit.js";
 import * as undo from "./undo.js";
 import * as fold from "./fold.js";
 import { relationship, pathWithWords, sideWords, whose } from "./kin.js";
-import { search as findPeople } from "./find.js";
+import { search as findPeople, norm } from "./find.js";
 import * as search from "./search.js";
 import * as finder from "./finder.js";
 import { finderIcon } from "./finder.js";
@@ -72,10 +72,10 @@ function connectionSection(rel) {
       const p = store.getPerson(step.id);
       const end = i === 0 || i === steps.length - 1;
       return h("li", { class: "chain-step" + (end ? " end" : "") },
-        h("button", { class: "chain-btn", onclick: () => showPerson(step.id, { centre: true }) },
+        h("button", { class: "chain-btn", onclick: () => visit(step.id) },
           h("span", { class: "chain-dot", "aria-hidden": "true" }),
           h("span", { class: "row-text" },
-            h("span", { class: "chain-name" }, store.fullName(p)),
+            h("span", { class: "chain-name", dir: "auto" }, store.fullName(p)),
             h("span", { class: "row-sub" },
               i === 0 ? "You" : cap(step.words),
               common.has(step.id) && h("span", { class: "tag" }, "Common ancestor")))));
@@ -87,12 +87,38 @@ function connectionSection(rel) {
 let chart = null;
 let panel = null;
 let panelId = null; // the person whose card is open
-let foldNote = null; // "2 branches collapsed · Expand all" at the top of the chart
+let parentRail = null; // sticky left-edge parent context chip when scrolling a big sibling group
+let claimBar = null; // WhatsApp deep-link "Who are you in this tree?" onboarding bar
+let deepLinkHandled = false;
 const wide = window.matchMedia("(min-width: 700px)");
+
+function activeLineData(data = store.getData(), lineId = chart?.line) {
+  return lineId === lines.WHOLE ? data : lines.lineData(data, lineId);
+}
+
+// Apply Focused Auto-Fold on large single lines (>= 25 people), while keeping Whole tree unfolded
+// (and small trees < 25 people untouched so all 31 automated checks stay green).
+function applyFocusFold(lineId, focusId) {
+  const data = store.getData();
+  if (lineId === lines.WHOLE) {
+    fold.expandAll();
+    return;
+  }
+  const ld = lines.lineData(data, lineId);
+  if (Object.keys(ld.people).length >= (fold.FOCUS_MIN || 25)) {
+    fold.focusFold(ld, focusId || lineId, { persist: false });
+  } else {
+    fold.expandAll();
+  }
+}
 
 function renderHome() {
   const me = store.getMe();
   if (!store.hasPeople()) {
+    if (finder.isOpen()) finder.close();
+    dismissClaimBar(false);
+    document.body.style.setProperty("--panel-h","0px");
+    document.body.style.setProperty("--panel-w","0px");
     chart = null;
     panelId = null;
     document.body.classList.remove("chart-mode");
@@ -110,15 +136,9 @@ function renderHome() {
 // Draw the chart again, keeping one person still on screen.
 function redraw(keep) {
   chart.update(store.getData(), { keep });
-  drawFoldNote();
-}
-
-function drawFoldNote() {
-  const count = fold.view(store.getData()).branches.size;
-  foldNote.hidden = count === 0;
-  foldNote.replaceChildren(
-    h("span", {}, `${count} ${count === 1 ? "branch" : "branches"} collapsed`),
-    h("button", { class: "text-btn", onclick: expandAll }, "Expand all"));
+  lastLineBarKey = null;
+  drawLineBar();
+  updateParentRail();
 }
 
 function expandAll() {
@@ -126,11 +146,53 @@ function expandAll() {
   redraw(panelId || store.getMe()?.id);
 }
 
+function refocusLine() {
+  if (!chart || chart.line === lines.WHOLE) return;
+  const focusId = panelId || anchor || store.getMe()?.id || chart.line;
+  applyFocusFold(chart.line, focusId);
+  redraw(focusId);
+  chart.centreOn(focusId, { animate: true, adjacent: true });
+}
+
 // Fold or open the branch under a person. They stay in the same spot on screen.
+// On phones (< 700px), expanding a folded branch uses Single-Branch Accordion to fold
+// collateral sibling branches so the viewport stays compact.
 function toggleFold(id) {
-  fold.toggle(id);
+  const data = store.getData();
+  if (!wide.matches && fold.isFolded(id) && typeof fold.accordionExpand === "function") {
+    fold.accordionExpand(activeLineData(data), id, { focusId: panelId || anchor });
+  } else {
+    fold.toggle(id);
+  }
   redraw(id);
   if (panelId && !chart.has(panelId)) closePanel();
+}
+
+function updateParentRail() {
+  if (!parentRail || !chart) return;
+  if (finder.isOpen() || document.body.classList.contains("route-view")) {
+    parentRail.hidden = true;
+    return;
+  }
+  const ctx = chart.viewportContext?.();
+  if (!ctx) {
+    parentRail.hidden = true;
+    return;
+  }
+  const p1 = store.getPerson(ctx.parentId);
+  if (!p1) { parentRail.hidden = true; return; }
+  const p2 = ctx.spouseId ? store.getPerson(ctx.spouseId) : null;
+  const names = p2 ? `${p1.first} & ${p2.first}` : p1.first;
+  const range = ctx.firstIdx === ctx.lastIdx
+    ? `${ctx.firstIdx} of ${ctx.total}`
+    : `${ctx.firstIdx}–${ctx.lastIdx} of ${ctx.total}`;
+  const label = `Children of ${names} (${range}) ↑`;
+  if (parentRail.dataset.target !== ctx.parentId || parentRail.textContent !== label) {
+    parentRail.dataset.target = ctx.parentId;
+    parentRail.textContent = label;
+    parentRail.setAttribute("aria-label", `Jump up to ${names}`);
+  }
+  parentRail.hidden = false;
 }
 
 // Make sure a person is showing on the chart, opening any folded branch they are in.
@@ -150,84 +212,492 @@ function revealAll(ids) {
   if (opened) redraw(ids[0]);
 }
 
-// ---- Family lines (lines.js): the chart shows one top ancestor and everyone who came from them ----
+// ---- Moving along a family line ----
 
 let lineBar = null;
+let anchor = null;
+let trailTip = null;
+let originContext = null; // { line, label } after crossing via ownLineOf
+let lastLineBarKey = null;
+let lastTrailIdsKey = null;
+let panelSnap = "half"; // phone bottom sheet detent: "peek" | "half" | "full"
+let areaObserver = null;
+let panelObserver = null;
+let back = [], forward = [];
 
-// The line to open with: the one used last on this device, or your own family line.
-function startLine() {
-  const data = store.getData();
-  const last = lines.savedLine();
-  if (last === lines.WHOLE) return lines.WHOLE;
-  if (last && data.people[last]) return lines.lineFor(data, last);
-  return lines.lineFor(data, store.getMe()?.id || homeId(data));
+function currentView() {
+  return {
+    ...chart.snapshot(),
+    anchor,
+    trailTip,
+    originContext: originContext ? { ...originContext } : null,
+    person: panelId,
+    scroll: panel.scrollTop,
+    width: main.clientWidth,
+  };
 }
 
-// After a change: if someone was added above the top of the line, the line now starts
-// from them. If the top person was deleted, go back to your own line.
-function fixLine() {
-  if (chart.line === lines.WHOLE) return drawLineBar();
-  const data = store.getData();
-  const top = data.people[chart.line] ? lines.lineFor(data, chart.line)
-    : lines.lineFor(data, store.getMe()?.id || homeId(data));
-  if (top && top !== chart.line) chart.setLine(top);
-  drawLineBar();
+function remember() {
+  if (!chart || finder.isOpen()) return;
+  back.push(currentView());
+  if (back.length > 40) back.shift();
+  forward = [];
 }
 
-// Show another family line, keeping `keep` (or the top person) on screen.
-function switchLine(top, keep) {
-  lines.saveLine(top);
-  chart.setLine(top);
+function restoreView(v) {
+  if (!v || !chart) return;
+  const missing = v.line !== lines.WHOLE && !store.getPerson(v.line);
+  if (missing) v = {...v, line:homeLine()};
+  chart.restore(v);
+  if (v.anchor) anchor = v.anchor;
+  trailTip = v.trailTip || anchor;
+  originContext = v.originContext ? { ...v.originContext } : null;
+  lastLineBarKey = null;
   drawLineBar();
-  drawFoldNote();
-  if (keep && chart.has(keep)) showPerson(keep, { centre: true });
-  else {
-    closePanel();
-    if (top !== lines.WHOLE) chart.centreOn(top);
-    else if (store.getMe()) chart.centreOn(store.getMe().id);
+  updateParentRail();
+  if (missing || (v.anchor && !chart.has(v.anchor))) locate(anchor, false);
+}
+
+function stepHistory(from, to) {
+  if (finder.isOpen() || !from.length) return;
+  to.push(currentView());
+  const v = from.pop();
+  closePanel();
+  restoreView(v);
+  if (v.person && chart.has(v.person)) {
+    showPerson(v.person,{move:false});
+    panel.scrollTop = v.scroll;
   }
+  if (v.width !== main.clientWidth) chart.centreOn(anchor,{adjacent:true,animate:false});
 }
 
-// Make sure these people are in the line showing. If not, show the smallest line
-// that has them all, or the whole tree when no one line does.
+function returnToOrigin() {
+  if (finder.isOpen() || !back.length) return;
+  if (!originContext) return stepHistory(back, forward);
+  if (originContext.fromId) {
+    const idx = back.findLastIndex((v) => v.anchor === originContext.fromId && v.line === originContext.line);
+    if (idx < 0 || idx === back.length - 1) return stepHistory(back, forward);
+    forward.push(currentView());
+    const v = back[idx];
+    back.length = idx;
+    closePanel();
+    restoreView(v);
+    if (v.person && chart.has(v.person)) {
+      showPerson(v.person, { move: false });
+      panel.scrollTop = v.scroll;
+    }
+    if (v.width !== main.clientWidth) chart.centreOn(anchor, { adjacent: true, animate: false });
+    return;
+  }
+  if (back.at(-1)?.line === originContext.line) return stepHistory(back, forward);
+  const idx = back.findLastIndex((v) => v.line === originContext.line);
+  if (idx < 0) return stepHistory(back, forward);
+  forward.push(currentView());
+  const v = back[idx];
+  back.length = idx;
+  closePanel();
+  restoreView(v);
+  if (v.person && chart.has(v.person)) {
+    showPerson(v.person, { move: false });
+    panel.scrollTop = v.scroll;
+  }
+  if (v.width !== main.clientWidth) chart.centreOn(anchor, { adjacent: true, animate: false });
+}
+
+function homeLine() {
+  const me = store.getMe();
+  return me ? lines.lineFor(store.getData(), me.id) : lines.WHOLE;
+}
+
+function startLine() {
+  const last = lines.savedLine();
+  // Ignore legacy view preferences that lack a valid person or family line.
+  if (last === lines.WHOLE && store.getPerson(lines.savedPerson())) return last;
+  if (last && store.getPerson(last)) return last;
+  return homeLine();
+}
+
+function fixLine() {
+  if (chart.line === lines.WHOLE) return;
+  const data = store.getData();
+  if (!data.people[chart.line]) chart.setLine(homeLine());
+  else if (anchor === data.meId && !lines.inLine(data, chart.line, anchor)) chart.setLine(homeLine());
+  else if (store.parentsOf(chart.line).length) chart.setLine(lines.lineFor(data, chart.line));
+}
+
+// Keep the original horizontal layout. Only the camera moves between people.
+function locate(id, animate = true) {
+  if (!chart.has(id)) return;
+  const width = main.clientWidth;
+  const scale = wide.matches ? .9 : Math.max(.72, Math.min(.9, (width - 32) / 390));
+  if (chart.line === lines.WHOLE) {
+    chart.fitTo(chart.ids, { animate, floor: scale, focus: id });
+    return;
+  }
+  chart.setScale(scale);
+  chart.centreOn(id, { animate, adjacent: true });
+}
+
+function shortLineName(data, top) {
+  if (top === lines.WHOLE) return "Whole tree";
+  const p = data.people[top];
+  return p?.family || p?.first || "Previous";
+}
+
+function switchLine(top, person, { fromBridge = false } = {}) {
+  if (finder.isOpen()) closePanel();
+  const prevLine = chart.line;
+  const data = store.getData();
+  remember();
+  closePanel();
+  originContext = fromBridge && prevLine !== top ? { line: prevLine, label: shortLineName(data, prevLine) } : null;
+  anchor = person || (top === lines.WHOLE ? homeId(data) : top);
+  trailTip = anchor;
+  applyFocusFold(top, anchor);
+  fold.reveal(data, anchor);
+  if (chart.line !== top) chart.setLine(top);
+  else chart.update(data);
+  // Keep the landing person highlighted when jumping to a specific person.
+  chart.select(person && chart.has(person) ? person : null);
+  lastLineBarKey = null;
+  drawLineBar();
+  updateParentRail();
+  locate(anchor);
+}
+
+// A search result outside this line opens that person's own line.
 function showLineWith(ids) {
   if (chart.line === lines.WHOLE) return;
   const data = store.getData();
-  if (ids.every((id) => lines.inLine(data, chart.line, id))) return;
-  const top = ids.length === 1 ? lines.lineFor(data, ids[0]) : lines.lineWithAll(data, ids);
-  lines.saveLine(top || lines.WHOLE);
+  if (ids.every(id => lines.inLine(data,chart.line,id))) return;
+  const top = ids.length === 1 ? lines.lineFor(data,ids[0]) : lines.lineWithAll(data,ids);
   chart.setLine(top || lines.WHOLE);
+  lastLineBarKey = null;
   drawLineBar();
-  drawFoldNote();
+  updateParentRail();
 }
 
 function lineName(data, top) {
   const p = data.people[top];
   if (!p) return "";
   const wife = store.spousesOf(top).find((s) => !store.parentsOf(s.id).length);
-  return [p.first, p.family].filter(Boolean).join(" ") + (wife ? ` & ${wife.first}` : "");
+  return [p.first, p.family].filter(Boolean).join(" ") + (wife ? " & " + wife.first : "");
 }
 
-// "Family line: [Mustafa Al-Fadhel & Rania · 73 people]" at the top left of the chart.
+function openFamilies() {
+  const data = store.getData(), me = store.getMe();
+  const mine = me && homeLine();
+  const keep = [mine, chart.line].filter((id) => id && id !== lines.WHOLE);
+  const allRows = lines.allLines(data, keep);
+  const rowById = new Map(allRows.map((r) => [r.id, r]));
+  const total = Object.keys(data.people).length;
+  const sizeText = (n) => n + (n === 1 ? " person" : " people");
+
+  const homeItems = [];
+  const connectedItems = [];
+  const unconnectedItems = [];
+  const seen = new Set();
+
+  const makeItem = (id, who, subOverride = null, extra = {}) => {
+    if (!id || id === lines.WHOLE || seen.has(id) || !data.people[id]) return null;
+    seen.add(id);
+    const meta = rowById.get(id) || {};
+    const name = lineName(data, id);
+    const size = meta.size || lines.membersOf(data, id).all.size;
+    const subParts = [
+      subOverride ?? meta.bridgeSummary ?? "",
+      sizeText(size),
+    ].filter(Boolean);
+    return {
+      id,
+      who: who || id,
+      name,
+      sub: subParts.join(" · "),
+      searchText: `${name} ${subOverride || ""} ${meta.bridgeSummary || ""} ${meta.unconnected ? "not connected" : ""}`,
+      unconnected: !!(extra.unconnected ?? meta.unconnected),
+    };
+  };
+
+  if (mine) {
+    const it = makeItem(mine, me.id, "Your family");
+    if (it) homeItems.push(it);
+  } else if (chart.line !== lines.WHOLE) {
+    const it = makeItem(chart.line, anchor, "Current family");
+    if (it) homeItems.push(it);
+  }
+
+  for (const row of allRows) {
+    if (seen.has(row.id)) continue;
+    let who = row.id;
+    let subOverride = null;
+    if (me) {
+      const parentMatch = store.parentsOf(me.id).find((p) => lines.lineFor(data, p.id) === row.id);
+      if (parentMatch) {
+        who = parentMatch.id;
+        subOverride = row.bridgeSummary || ("Your " + parentWord(parentMatch).toLowerCase() + "’s family");
+      }
+    }
+    const it = makeItem(row.id, who, subOverride);
+    if (!it) continue;
+    if (row.isHome && !homeItems.length) homeItems.push(it);
+    else if (row.unconnected) unconnectedItems.push(it);
+    else connectedItems.push(it);
+  }
+  if (chart.line !== lines.WHOLE && !seen.has(chart.line)) {
+    const it = makeItem(chart.line, anchor, "Current family");
+    if (it) (it.unconnected ? unconnectedItems : connectedItems).unshift(it);
+  }
+
+  const input = h("input", { type: "search", dir: "auto", placeholder: "Find a family by name", "aria-label": "Find a family by name" });
+  const container = h("div", { class: "bridge-hub" });
+
+  const renderRow = (it) =>
+    h("li", {}, h("button", {
+      class: "row line-jump",
+      "data-root": it.id,
+      onclick: () => { closeSheet(); switchLine(it.id, it.who); },
+    },
+    h("span", { class: "row-text" },
+      h("span", { class: "row-name", dir: "auto" }, it.name,
+        it.unconnected && h("span", { class: "line-badge unconnected" }, "Not connected")),
+      h("span", { class: "row-sub", dir: "auto" }, it.sub)),
+    it.id === chart.line ? h("span", { class: "row-sub" }, "Here") : h("span", { class: "chevron" }, "›")));
+
+  function list() {
+    const raw = input.value.trim();
+    const words = norm(raw).split(" ").filter(Boolean);
+    const match = (it) => !words.length || words.every((w) => norm(it.searchText).includes(w));
+    const hMatch = homeItems.filter(match);
+    const cMatch = connectedItems.filter(match);
+    const uMatch = unconnectedItems.filter(match);
+    const showWhole = !words.length || words.every((w) => "whole tree everyone all".includes(w));
+
+    const sections = [];
+    if (hMatch.length || showWhole) {
+      sections.push(h("section", { class: "hub-section", "data-section": "home" },
+        h("h3", { class: "group-title" }, "Your Family"),
+        hMatch.length > 0 && h("ul", { class: "rows plain" }, hMatch.map(renderRow)),
+        showWhole && h("button", {
+          type: "button",
+          class: "text-btn show-everyone",
+          onclick: () => { closeSheet(); switchLine(lines.WHOLE, anchor); },
+        }, "Whole tree · " + sizeText(total))));
+    }
+    if (cMatch.length) {
+      sections.push(h("section", { class: "hub-section", "data-section": "connected" },
+        h("h3", { class: "group-title" }, "Connected by Marriage"),
+        h("ul", { class: "rows plain" }, cMatch.map(renderRow))));
+    }
+    if (uMatch.length) {
+      sections.push(h("section", { class: "hub-section", "data-section": "unconnected" },
+        h("h3", { class: "group-title" }, "Not Connected Yet"),
+        h("ul", { class: "rows plain" }, uMatch.map(renderRow))));
+    }
+    if (!sections.length) {
+      sections.push(h("p", { class: "hint" }, "No matching family lines. Use the main search to find a person."));
+    }
+    container.replaceChildren(...sections);
+  }
+  input.addEventListener("input", list);
+  list();
+
+  openSheet(h("section", { class: "line-directory" },
+    h("div", { class: "card-top" }, h("h2", { class: "form-title" }, "Family lines"),
+      h("button", { class: "icon-btn", "aria-label": "Close family lines", onclick: closeSheet }, "×")),
+    h("div", { class: "field" }, input),
+    container));
+}
+
+function updateTrailFade(trail) {
+  if (!trail) return;
+  const maxScroll = trail.scrollWidth - trail.clientWidth;
+  if (maxScroll <= 4) {
+    trail.classList.remove("can-scroll-left", "can-scroll-right");
+    return;
+  }
+  const pos = Math.abs(trail.scrollLeft);
+  if (trail.dir === "rtl") {
+    trail.classList.toggle("can-scroll-right", pos > 4);
+    trail.classList.toggle("can-scroll-left", pos < maxScroll - 4);
+  } else {
+    trail.classList.toggle("can-scroll-left", trail.scrollLeft > 4);
+    trail.classList.toggle("can-scroll-right", trail.scrollLeft < maxScroll - 4);
+  }
+}
+
+function scrollTrailToCurrent(trail, smooth = false) {
+  if (!trail) return;
+  const active = trail.querySelector('[aria-current="location"]');
+  if (trail.dir === "rtl") {
+    if (active) active.scrollIntoView({ inline: "nearest", block: "nearest", behavior: smooth ? "smooth" : "auto" });
+    updateTrailFade(trail);
+    return;
+  }
+  let targetLeft = trail.scrollWidth;
+  if (active) {
+    // Keep the current person comfortably visible near the trailing edge.
+    targetLeft = Math.max(0, active.offsetLeft + active.offsetWidth - trail.clientWidth + 16);
+  }
+  if (smooth && typeof trail.scrollTo === "function") {
+    trail.scrollTo({ left: targetLeft, behavior: "smooth" });
+  } else {
+    trail.scrollLeft = targetLeft;
+  }
+  updateTrailFade(trail);
+}
+
+function jumpViaPortal(toId, fromId) {
+  if (!chart || !store.getPerson(toId)) return;
+  if (finder.isOpen()) closePanel();
+  const data = store.getData();
+  const prevAnchor = anchor;
+  const srcId = fromId || anchor;
+  const nextLin = lines.lineageFor ? lines.lineageFor(data, toId) : null;
+  let prevLin = lines.lineageFor ? lines.lineageFor(data, srcId) : null;
+  if (!prevLin || prevLin.lineId === nextLin?.lineId) {
+    const altId = store.spousesOf(srcId).map((s) => s.id).find((sid) => lines.lineageFor?.(data, sid)?.lineId !== nextLin?.lineId)
+      || (prevAnchor && prevAnchor !== srcId ? prevAnchor : null);
+    if (altId && lines.lineageFor) prevLin = lines.lineageFor(data, altId);
+  }
+  const originLabel = (prevLin?.shortFamily && prevLin.lineId !== nextLin?.lineId)
+    ? prevLin.shortFamily
+    : (store.getPerson(srcId)?.first || "Previous");
+  if (fromId && !panelId) anchor = fromId;
+  remember();
+  closePanel();
+  originContext = { line: chart.line, fromId: srcId, label: originLabel };
+  if (!chart.has(toId)) revealPerson(toId);
+  anchor = toId;
+  trailTip = toId;
+  chart.select(toId);
+  lastLineBarKey = null;
+  drawLineBar();
+  chart.centreOn(toId, { animate: true, adjacent: true });
+}
+
+function jumpTo(id) {
+  if (panelId || id === anchor) return visit(id);
+  remember();
+  anchor = id;
+  // Preserve downstream breadcrumb trail when tapping an ancestor already on the trail.
+  const currentTrail = trailTip && chart.has(trailTip) ? chart.trail(trailTip) : [];
+  if (!currentTrail.some((step) => step.id === id)) trailTip = id;
+  drawLineBar();
+  chart.select(id);
+  chart.centreOn(id,{adjacent:true});
+}
+
 function drawLineBar() {
   const data = store.getData();
-  const me = store.getMe();
-  const mine = me && lines.lineFor(data, me.id);
-  const mother = me && store.parentsOf(me.id).find((p) => p.gender === "f");
-  const mums = mother && lines.lineFor(data, mother.id);
-  const list = lines.allLines(data, [mine, mums, chart.line]);
-  if (chart.line !== lines.WHOLE && !list.some((l) => l.id === chart.line)) {
-    list.unshift({ id: chart.line, size: lines.membersOf(data, chart.line).all.size });
+  if (finder.isOpen()) return;
+  if (!chart.has(anchor)) {
+    anchor = [fold.shownFoldFor(data,anchor), data.meId, chart.line, chart.ids[0]].find(id=>chart.has(id));
+    trailTip = anchor;
   }
-  const tag = (id) => id === mine ? "Your family · " : id === mums && mums !== mine ? "Your mother’s family · " : "";
-  list.sort((a, b) => (b.id === mine) - (a.id === mine) || (b.id === mums) - (a.id === mums) || b.size - a.size);
-  const select = h("select", { class: "line-select", "aria-label": "Family line",
-    onchange: (e) => switchLine(e.target.value) },
-    list.map((l) => h("option", { value: l.id },
-      `${tag(l.id)}${lineName(data, l.id)} · ${l.size} ${l.size === 1 ? "person" : "people"}`)),
-    h("option", { value: lines.WHOLE }, "Whole tree, everyone at once"));
-  select.value = chart.line;
-  lineBar.replaceChildren(h("span", { class: "line-label" }, "Family line"), select);
+  if (chart.line !== lines.WHOLE && (!trailTip || !chart.has(trailTip) || !chart.trail(trailTip).some((s) => s.id === anchor))) {
+    trailTip = anchor;
+  }
+  lines.saveLine(chart.line,anchor);
+  const wholeLineage = chart.line === lines.WHOLE && typeof lines.lineageFor === "function"
+    ? lines.lineageFor(data, anchor)
+    : null;
+  const path = chart.line === lines.WHOLE
+    ? (wholeLineage?.trail || [])
+    : chart.trail(trailTip);
+  const peerIds = path.map((s) => s.id);
+  const shortOf = (id) => (typeof store.shortName === "function" ? store.shortName(data, id, peerIds) : data.people[id]?.first || "");
+  const collapsedCount = fold.view(activeLineData(data)).branches.size;
+  const lineSize = chart.line === lines.WHOLE ? 0 : Object.keys(lines.lineData(data, chart.line).people).length;
+  const canRefocus = chart.line !== lines.WHOLE && collapsedCount === 0 && lineSize >= (fold.FOCUS_MIN || 25);
+  const count = chart.ids.length;
+  const total = Object.keys(data.people).length;
+  const showOrigin = !!(originContext && back.length && (originContext.fromId || chart.line !== originContext.line));
+  const trailSig = path.map((s) => `${s.id}:${s.married ? 1 : 0}:${shortOf(s.id)}`).join("|");
+  const structKey = [
+    chart.line, back.length > 0 ? 1 : 0, forward.length > 0 ? 1 : 0,
+    back.at(-1)?.anchor || "", forward.at(-1)?.anchor || "",
+    showOrigin ? originContext.label : "", collapsedCount, canRefocus ? 1 : 0,
+    wholeLineage?.shortFamily || "", count, total, trailSig,
+  ].join("\t");
+  const fullKey = structKey + "\t" + anchor;
+  if (fullKey === lastLineBarKey && lineBar.childElementCount) return;
+
+  // If only the highlighted anchor moved inside the exact same trail, update in place
+  // so keyboard focus and scroll position stay undisturbed.
+  if (structKey === lastTrailIdsKey && lineBar.childElementCount) {
+    lastLineBarKey = fullKey;
+    const trail = lineBar.querySelector(".family-trail");
+    if (trail) {
+      for (const btn of trail.querySelectorAll(".trail-name")) {
+        if (btn.dataset.person === anchor) btn.setAttribute("aria-current", "location");
+        else btn.removeAttribute("aria-current");
+      }
+      requestAnimationFrame(() => scrollTrailToCurrent(trail, true));
+    }
+    return;
+  }
+
+  const prevTrail = lineBar.querySelector(".family-trail");
+  const hadTrail = !!prevTrail;
+  const prevScroll = prevTrail ? prevTrail.scrollLeft : 0;
+
+  const isRtlTrail = path.length > 0 && /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(path.map((s) => shortOf(s.id)).join(" "));
+  const trail = h("div",{class:"family-trail", dir: isRtlTrail ? "rtl" : null});
+  trail.addEventListener("scroll", () => updateTrailFade(trail), { passive: true });
+  if (chart.line === lines.WHOLE && wholeLineage?.shortFamily) {
+    trail.append(h("span", { class: "whole-clan-tag", dir: "auto" }, wholeLineage.shortFamily));
+  }
+  if (!path.length) trail.append(h("span",{class:"trail-label"},"Whole tree"));
+  for (const [i,{id,married}] of path.entries()) {
+    const p = data.people[id];
+    if (!p) continue;
+    if (i) trail.append(h("span",{class:"trail-sep","aria-hidden":"true"},married ? "+" : (isRtlTrail ? "‹" : "›")));
+    trail.append(h("button",{class:"trail-name","data-person":id, dir:"auto",
+      title: store.fullName(p), "aria-label":"Go to " + store.fullName(p),
+      "aria-current":id===anchor ? "location" : null, onclick:()=>jumpTo(id)}, shortOf(id)));
+  }
+  const historyButton = (prev,src,dest) => {
+    const name = prev ? "Back" : "Forward";
+    const target = data.people[src.at(-1)?.anchor];
+    return h("button",{class:prev ? "view-back" : "view-forward", disabled:!src.length,
+      "aria-label":name, title:name + (target ? " to " + store.fullName(target) : ""),
+      onclick:()=>stepHistory(src,dest)},icon(prev?'<path d="M12.5 4 6.5 10l6 6"/>':'<path d="M7.5 4l6 6-6 6"/>'));
+  };
+  const foldControl = collapsedCount > 0
+    ? h("button", {
+        class: "line-fold-btn",
+        "aria-label": `Expand all ${collapsedCount} collapsed ${collapsedCount === 1 ? "branch" : "branches"}`,
+        title: `${collapsedCount} ${collapsedCount === 1 ? "branch" : "branches"} collapsed · Expand all`,
+        onclick: expandAll,
+      }, "Expand all")
+    : canRefocus
+    ? h("button", {
+        class: "line-fold-btn focus-btn",
+        "aria-label": "Focus on active branch",
+        title: "Collapse collateral branches to focus on active lineage",
+        onclick: refocusLine,
+      }, "Focus")
+    : null;
+
+  const row = [
+    (back.length || forward.length) && h("div",{class:"travel"},
+      historyButton(true,back,forward),historyButton(false,forward,back)),
+    showOrigin && h("button",{class:"origin-chip", dir:"auto",
+      title:"Return to " + originContext.label, "aria-label":"Return to " + originContext.label,
+      onclick:returnToOrigin}, "← " + originContext.label),
+    h("button",{class:"family-index","aria-label":"Family lines",title:"Browse family lines",onclick:openFamilies},
+      icon('<rect x="7" y="2" width="6" height="5" rx="1"/><path d="M10 7v3M4 13v-3h12v3M16 10v3"/><rect x="1" y="13" width="6" height="5" rx="1"/><rect x="13" y="13" width="6" height="5" rx="1"/>'),
+      h("span",{class:"lines-full"},"Family lines"),
+      h("span",{class:"lines-short"},"Lines")),
+    trail,
+    foldControl,
+    h("span",{class:"tree-size"},(count < total ? count + " of " : "") + total + (total===1 ? " person" : " people"))
+  ];
+  lineBar.replaceChildren(...row.filter(Boolean));
+  lastLineBarKey = fullKey;
+  lastTrailIdsKey = structKey;
+  if (hadTrail) trail.scrollLeft = prevScroll;
+  requestAnimationFrame(() => scrollTrailToCurrent(trail, hadTrail));
 }
 
 // ---- The relationship finder (finder.js), in the same panel as the person card ----
@@ -240,13 +710,110 @@ function openFinder() {
   finder.open({ to });
 }
 
+function openFinderFrom(id) {
+  if (!chart || !store.hasPeople()) return;
+  panelId = null;
+  chart.select(null);
+  finder.open({ from: id, to: null });
+}
+
+function jumpFromFinder(id) {
+  if (!chart || !store.getPerson(id)) return;
+  dismissClaimBar(true);
+  finder.close({ restore: false });
+  panel.hidden = true;
+  panelId = null;
+  document.body.style.setProperty("--panel-h", "0px");
+  document.body.style.setProperty("--panel-w", "0px");
+  visit(id);
+}
+
+// ---- WhatsApp deep-link onboarding (?from=<id>&to=<id>) ----
+
+function cleanDeepLinkUrl() {
+  try {
+    const u = new URL(location.href);
+    if (u.searchParams.has("from") || u.searchParams.has("to")) {
+      u.searchParams.delete("from");
+      u.searchParams.delete("to");
+      history.replaceState(null, "", u.pathname + u.search + u.hash);
+    }
+  } catch {}
+}
+
+function dismissClaimBar(cleanUrl = true) {
+  if (cleanUrl) cleanDeepLinkUrl();
+  claimBar?.remove();
+  claimBar = null;
+  document.body.classList.remove("has-claim-bar");
+}
+
+function maybeStartDeepLink() {
+  if (deepLinkHandled || !chart) return;
+  let qFrom, qTo;
+  try {
+    const params = new URLSearchParams(location.search);
+    qFrom = params.get("from");
+    qTo = params.get("to");
+  } catch { return; }
+  if (!qFrom || !qTo || qFrom === qTo) return;
+  const pFrom = store.getPerson(qFrom);
+  const pTo = store.getPerson(qTo);
+  if (!pFrom || !pTo) return;
+  deepLinkHandled = true;
+
+  finder.open({ from: qFrom, to: qTo });
+  const claim = async (chosenId) => {
+    const chosen = store.getPerson(chosenId);
+    dismissClaimBar(true);
+    finder.close({ restore: false });
+    panel.hidden = true;
+    panelId = null;
+    document.body.style.setProperty("--panel-h", "0px");
+    document.body.style.setProperty("--panel-w", "0px");
+    if (chosen && store.getMe()?.id !== chosenId) {
+      await store.change(() => store.setMe(chosenId), {
+        message: `${store.fullName(chosen)} is now you.`,
+        detail: "Everyone’s card now shows how they are related to you.",
+        offerUndo: true,
+      }).catch((err) => window.alert(err.message));
+    }
+    switchLine(homeLine(), chosenId);
+  };
+  claimBar = h("aside", { class: "claim-bar", role: "region", "aria-label": "Who are you in this tree?" },
+    h("div", { class: "claim-head" },
+      h("span", { class: "claim-title" }, "Who are you in this tree?"),
+      h("button", { type: "button", class: "icon-btn claim-close", "aria-label": "Dismiss", onclick: () => dismissClaimBar(true) }, "×")),
+    h("div", { class: "claim-actions" },
+      h("button", { type: "button", class: "btn small claim-btn", dir: "auto", onclick: () => claim(qFrom) }, `I’m ${pFrom.first}`),
+      h("button", { type: "button", class: "btn small claim-btn", dir: "auto", onclick: () => claim(qTo) }, `I’m ${pTo.first}`),
+      h("button", {
+        type: "button",
+        class: "text-btn claim-find",
+        onclick: () => {
+          dismissClaimBar(true);
+          finder.close({ restore: false });
+          panel.hidden = true;
+          panelId = null;
+          search.open();
+        },
+      }, "Find myself")));
+  document.body.classList.add("has-claim-bar");
+  document.body.append(claimBar);
+}
+
 // Centre on me. When nobody is set as you, the same button fits the whole tree on screen.
 function centreOnMe() {
   const me = store.getMe();
-  if (!me) return chart.fitTo(Object.keys(store.getData().people));
-  showLineWith([me.id]);
-  revealPerson(me.id);
-  chart.centreOn(me.id);
+  if (finder.isOpen()) closePanel();
+  const data = store.getData();
+  const targetLine = me ? homeLine() : lines.WHOLE;
+  const targetId = me ? me.id : homeId(data);
+  if (chart.line === targetLine && !panelId && anchor === targetId && chart.has(targetId) && chart.isCentredOn(targetId, { adjacent: true })) {
+    return;
+  }
+  if (!me) return switchLine(lines.WHOLE);
+  return switchLine(homeLine(),me.id);
 }
 
 let centreBtn = null;
@@ -256,10 +823,112 @@ function drawCentreBtn() {
   centreBtn.querySelector(".centre-text").textContent = label;
 }
 
+function updatePanelFade() {
+  if (!panel || panel.hidden || wide.matches || panel.classList.contains("finder")) {
+    panel?.classList.remove("can-scroll-down");
+    return;
+  }
+  const hasMore = panel.scrollHeight > panel.clientHeight + 6 && panel.scrollTop + panel.clientHeight < panel.scrollHeight - 6;
+  panel.classList.toggle("can-scroll-down", hasMore);
+}
+
+function setPanelSnap(mode) {
+  panelSnap = mode;
+  if (!panel) return;
+  panel.style.height = "";
+  panel.style.maxHeight = "";
+  panel.style.transition = "";
+  panel.classList.remove("snap-peek", "snap-half", "snap-full");
+  if (!wide.matches && !panel.classList.contains("finder")) {
+    panel.classList.add("snap-" + mode);
+  }
+  panel.dataset.snap = mode;
+  const g = panel.querySelector(".grabber");
+  if (g) {
+    const next = mode === "half" ? "full" : mode === "full" ? "peek" : "half";
+    g.setAttribute("aria-label", `Card height: ${mode}. Tap to switch to ${next}`);
+  }
+  requestAnimationFrame(() => {
+    if (!panel || panel.hidden) return;
+    document.body.style.setProperty("--panel-h", panel.offsetHeight + "px");
+    updatePanelFade();
+  });
+}
+
+function makeGrabber() {
+  const btn = h("button", {
+    type: "button",
+    class: "grabber",
+    "aria-label": "Resize person card",
+  }, h("span", { class: "grabber-pill", "aria-hidden": "true" }));
+  let dragStart = null;
+  let dragged = false;
+  let suppressClick = false;
+  btn.addEventListener("pointerdown", (e) => {
+    if (wide.matches || panel.classList.contains("finder")) return;
+    dragStart = { y: e.clientY, h: panel.offsetHeight, max: main.clientHeight || window.innerHeight };
+    dragged = false;
+    panel.style.transition = "none";
+    try { btn.setPointerCapture(e.pointerId); } catch {}
+  });
+  btn.addEventListener("pointermove", (e) => {
+    if (!dragStart) return;
+    const dy = dragStart.y - e.clientY;
+    if (!dragged && Math.abs(dy) > 8) dragged = true;
+    if (!dragged) return;
+    const hPx = Math.max(dragStart.max * 0.22, Math.min(dragStart.max * 0.9, dragStart.h + dy));
+    panel.style.height = Math.round(hPx) + "px";
+    panel.style.maxHeight = Math.round(hPx) + "px";
+    document.body.style.setProperty("--panel-h", Math.round(hPx) + "px");
+  });
+  const finishDrag = (e) => {
+    if (!dragStart) return;
+    const { y, max } = dragStart;
+    const curH = panel.offsetHeight;
+    const wasDragged = dragged;
+    const dy = y - e.clientY;
+    dragStart = null;
+    dragged = false;
+    if (!wasDragged) return; // let the click handler cycle cleanly
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 120);
+    const ratio = curH / max;
+    let next;
+    if (dy > 32 && panelSnap === "peek") next = ratio > 0.67 ? "full" : "half";
+    else if (dy > 32 && panelSnap === "half") next = "full";
+    else if (dy < -32 && panelSnap === "full") next = ratio < 0.39 ? "peek" : "half";
+    else if (dy < -32 && panelSnap === "half") next = "peek";
+    else next = ratio < 0.39 ? "peek" : ratio > 0.67 ? "full" : "half";
+    setPanelSnap(next);
+  };
+  btn.addEventListener("pointerup", finishDrag);
+  btn.addEventListener("pointercancel", () => {
+    if (!dragStart) return;
+    dragStart = null;
+    dragged = false;
+    setPanelSnap(panelSnap);
+  });
+  btn.addEventListener("click", (e) => {
+    if (wide.matches || panel.classList.contains("finder")) return;
+    if (suppressClick) { suppressClick = false; e.preventDefault(); return; }
+    const next = panelSnap === "half" ? "full" : panelSnap === "full" ? "peek" : "half";
+    setPanelSnap(next);
+  });
+  return btn;
+}
+
 function buildChart() {
+  areaObserver?.disconnect();
+  panelObserver?.disconnect();
+  areaObserver = panelObserver = null;
+  back = []; forward = [];
+  originContext = null;
+  lastLineBarKey = null;
+  lastTrailIdsKey = null;
   document.body.classList.add("chart-mode");
   const area = h("div", { class: "chart", tabindex: "0", "aria-label": "Family chart" });
   panel = h("aside", { class: "panel", hidden: true, "aria-label": "Person" });
+  panel.addEventListener("scroll", updatePanelFade, { passive: true });
 
   const zoomText = h("span", { class: "zoom-text", "aria-live": "polite" }, "100%");
   const controls = h("div", { class: "chart-controls" },
@@ -272,40 +941,79 @@ function buildChart() {
   drawCentreBtn();
   const hint = h("p", { class: "chart-hint" }, "Drag to move · pinch or ⌘-scroll to zoom");
 
-  foldNote = h("div", { class: "fold-note", role: "status", hidden: true });
-  lineBar = h("div", { class: "line-bar" });
+  parentRail = h("button", {
+    type: "button",
+    class: "parent-rail",
+    hidden: true,
+    onclick: () => {
+      const target = parentRail.dataset.target;
+      if (target && chart?.has(target)) chart.centreOn(target, { animate: true, adjacent: true });
+    },
+  });
+  lineBar = h("nav", { class: "line-bar", "aria-label":"Family navigation" });
 
-  main.replaceChildren(area, h("div", { class: "chart-top" }, lineBar, foldNote), controls, hint, panel);
-  finder.init(panel, { chart: () => chart, reveal: revealAll, onClose: closePanel });
+  main.replaceChildren(area, h("div", { class: "chart-top" }, lineBar, parentRail), controls, hint, panel);
+  finder.init(panel, { chart: () => chart, reveal: revealAll, restore: restoreView, onClose: closePanel, onJumpToPerson: jumpFromFinder });
 
   chart = createChart(area, {
     onSelect: (id, e) => {
-      // Mac: with the finder open, the first click sets From and the next sets To.
+      // Use the active field in the finder.
       if (finder.isOpen() && wide.matches) return finder.pickFromChart(id, e?.altKey);
+      if (panelId !== id) remember();
       showPerson(id);
     },
-    onEmpty: () => { if (!finder.isOpen()) closePanel(); },
+    onEmpty: () => { if (!finder.isOpen()) dismissPanel(); },
     onFold: toggleFold,
-    insets: () => panel.hidden ? { right: 0, bottom: 0 }
-      : wide.matches ? { right: panel.offsetWidth, bottom: 0 } : { right: 0, bottom: panel.offsetHeight },
+    onPortal: jumpViaPortal,
+    onViewportChange: updateParentRail,
+    onPanEnd: id => {
+      if (!panelId && !finder.isOpen() && id !== anchor) {
+        anchor = id;
+        trailTip = id;
+        chart.select(null);
+        drawLineBar();
+      }
+    },
+    insets: () => ({
+      top: document.body.classList.contains("route-view") ? 8 : (lineBar.offsetHeight + (wide.matches ? 26 : 18)),
+      right: !panel.hidden && wide.matches ? panel.offsetWidth : 0,
+      bottom: controls.offsetHeight + (wide.matches ? 36 : 28) + (!panel.hidden && !wide.matches ? panel.offsetHeight : 0)
+    }),
   });
   chart.onZoom((s) => (zoomText.textContent = Math.round(s * 100) + "%"));
-  chart.setLine(startLine());
-  drawLineBar();
+  const initial = startLine();
+  anchor = initial === lines.savedLine() ? lines.savedPerson() : null;
+  if (!anchor) anchor = store.getMe()?.id || homeId(store.getData());
+  trailTip = anchor;
+  if (!fold.snapshot().length) applyFocusFold(initial, anchor);
+  chart.setLine(initial);
   chart.update(store.getData());
-  drawFoldNote();
-  chart.setScale(wide.matches ? 0.9 : 0.75);
-  const meId = store.getMe()?.id;
-  // If you are inside a folded branch, start on the person it is folded under.
-  if (meId) chart.centreOn(fold.shownFoldFor(store.getData(), meId) || meId, { animate: false });
-  // Nobody is set as you: show the whole tree, centred on no one.
-  else chart.fitTo(Object.keys(store.getData().people), { animate: false });
+  drawLineBar();
+  updateParentRail();
+  locate(anchor,false);
+  maybeStartDeepLink();
+  let width = area.clientWidth;
+  areaObserver = new ResizeObserver(() => {
+    if (!area.isConnected) return areaObserver?.disconnect();
+    if (area.clientWidth === width || !chart) return;
+    width = area.clientWidth;
+    chart.update(store.getData());
+    if (finder.isOpen()) finder.refresh();
+    else if (panelId) chart.centreOn(panelId,{animate:false,adjacent:true});
+    else locate(anchor,false);
+    drawLineBar();
+    updatePanelFade();
+  });
+  areaObserver.observe(area);
 
   // The panel covers part of the chart, so the controls move out of its way.
-  new ResizeObserver(() => {
+  panelObserver = new ResizeObserver(() => {
+    if (!panel.isConnected) return panelObserver?.disconnect();
     document.body.style.setProperty("--panel-h", panel.hidden ? "0px" : panel.offsetHeight + "px");
     document.body.style.setProperty("--panel-w", panel.hidden ? "0px" : panel.offsetWidth + "px");
-  }).observe(panel);
+    updatePanelFade();
+  });
+  panelObserver.observe(panel);
 }
 
 function targetIcon() {
@@ -319,10 +1027,21 @@ function targetIcon() {
   return svg;
 }
 
+function dismissPanel() {
+  const selected = panelId;
+  closePanel();
+  if (selected) chart.centreOn(selected,{adjacent:true});
+}
+
 function closePanel() {
   if (!panel || panel.hidden) return;
   finder.close();
   panel.hidden = true;
+  panel.style.height = "";
+  panel.style.maxHeight = "";
+  panel.style.transition = "";
+  panel.classList.remove("snap-peek", "snap-half", "snap-full", "can-scroll-down");
+  panelSnap = "half";
   panelId = null;
   document.body.style.setProperty("--panel-h", "0px");
   document.body.style.setProperty("--panel-w", "0px");
@@ -332,10 +1051,11 @@ function closePanel() {
 // Keys on a Mac: Escape closes the card, + and − zoom, arrows move.
 document.addEventListener("keydown", (e) => {
   if (!chart || sheet.open || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.target.closest("input, textarea")) return;
+  if (e.target.closest("input, textarea, select, [contenteditable]") || document.querySelector("dialog[open]")) return;
+  if (e.key.startsWith("Arrow") && e.target.closest(".panel, .search-drop")) return;
   const step = 80;
   const keys = {
-    Escape: () => closePanel(),
+    Escape: () => dismissPanel(),
     "+": () => chart.zoomBy(1.25), "=": () => chart.zoomBy(1.25), "-": () => chart.zoomBy(1 / 1.25),
     ArrowLeft: () => chart.panBy(step, 0), ArrowRight: () => chart.panBy(-step, 0),
     ArrowUp: () => chart.panBy(0, step), ArrowDown: () => chart.panBy(0, -step),
@@ -346,11 +1066,11 @@ document.addEventListener("keydown", (e) => {
 function personRow(p, sub) {
   const rel = relLabel(p.id);
   return h("li", {},
-    h("button", { class: "row", onclick: () => showPerson(p.id, { centre: true }) },
+    h("button", { class: "row", onclick: () => visit(p.id) },
       h("span", { class: "row-text" },
-        h("span", { class: "row-name" }, store.fullName(p)),
+        h("span", { class: "row-name", dir: "auto" }, store.fullName(p)),
         rel && h("span", { class: "row-rel" }, rel),
-        sub && h("span", { class: "row-sub" }, sub)),
+        sub && h("span", { class: "row-sub", dir: "auto" }, sub)),
       h("span", { class: "chevron", "aria-hidden": "true" }, "›")));
 }
 
@@ -375,19 +1095,40 @@ function renderFirstOpen() {
 
 // Opens the card for a person beside the chart (Mac) or under it (phone).
 // centre: move the chart so they are in the middle. move: false leaves the chart still.
+function visit(id) {
+  if (finder.isOpen()) closePanel();
+  if (id !== panelId) remember();
+  showPerson(id,{centre:true});
+}
+
 function showPerson(id, { centre = false, move = true } = {}) {
   const p = store.getPerson(id);
   if (!p) return closePanel();
   finder.close(); // tapping someone on the chart while the finder shows its line opens their card
   if (!chart.has(id)) { showLineWith([id]); revealPerson(id); centre = true; }
+  if (!chart.has(id)) {
+    chart.setLine(lines.WHOLE);
+    lastLineBarKey = null;
+    drawLineBar();
+    updateParentRail();
+  }
   const me = store.getMe();
-  const ownLine = chart.line !== lines.WHOLE && lines.ownLineOf(store.getData(), chart.line, id);
+  const data = store.getData();
+  const ownLine = chart.line === lines.WHOLE ? lines.lineFor(data,id) : lines.ownLineOf(data,chart.line,id);
   const isMe = p.id === me?.id;
   const parents = store.parentsOf(id);
   const spouses = store.spousesOf(id);
   const children = store.childrenOf(id).sort(byName);
+  const siblingIds = new Set(parents.flatMap(pa => store.childrenOf(pa.id).map(c => c.id)));
+  siblingIds.delete(id);
+  const siblings = [...siblingIds].map(store.getPerson).sort(byName);
   const rel = relToMe(id);
   const side = sideText(rel.via);
+  const mother = parents.find((pa) => pa.gender === "f");
+  const motherLine = mother
+    ? (chart.line === lines.WHOLE ? lines.lineFor(data, mother.id) : lines.ownLineOf(data, chart.line, mother.id))
+    : null;
+  const showMotherLine = !!(motherLine && motherLine !== chart.line && motherLine !== ownLine);
 
   const group = (title, list, word) =>
     h("section", { class: "group" },
@@ -396,22 +1137,24 @@ function showPerson(id, { centre = false, move = true } = {}) {
         ? h("ul", { class: "rows plain" }, list.map((x) => personRow(x, word(x))))
         : h("p", { class: "empty" }, `No ${title.toLowerCase()} added yet.`));
 
+  const wasHidden = panel.hidden;
   const samePerson = !panel.hidden && panelId === id;
   panelId = id;
+  anchor = id;
+  trailTip = id;
   panel.hidden = false;
-  panel.replaceChildren(...[
-    h("div", { class: "grabber", "aria-hidden": "true" }),
-    h("div", { class: "card-top" },
-      h("button", { class: "text-btn", onclick: () => edit.showEdit(id) }, "Edit"),
-      h("button", { class: "icon-btn", "aria-label": "Close", onclick: closePanel }, "×")),
-    cardKicker(id, isMe, me, rel),
-    h("h2", { class: "person-name" }, store.fullName(p)),
-    store.lineageLabel(p) && h("p", { class: "person-lineage" }, store.lineageLabel(p)),
-    parents.length > 0 && h("p", { class: "person-parents" }, store.parentsLabel(p, { full: true })),
-    side && h("p", { class: "person-side" }, side),
-    ...alsoText(rel).map((t) => h("p", { class: "person-side" }, t)),
-    ownLine && h("button", { class: "btn small own-line", onclick: () => switchLine(ownLine, id) },
-      `See ${p.first}’s own family →`),
+  if (wasHidden) panelSnap = "half";
+
+  const quickActions = [
+    ownLine && h("button",{class:"btn small own-line",onclick:()=>switchLine(ownLine,id,{fromBridge:true})},
+      "See " + p.first + "’s own family →"),
+    showMotherLine && h("button",{class:"btn small own-line mother-line",onclick:()=>switchLine(motherLine,mother.id,{fromBridge:true})},
+      "Mother’s family →"),
+    h("button",{class:"btn small with-icon compare-btn",onclick:()=>openFinderFrom(id)},
+      finderIcon(), "Find relationship with…"),
+  ].filter(Boolean);
+
+  const addSection = h("section", { class: "add-section" },
     h("div", { class: "actions" },
       h("button", { class: "action", disabled: parents.length >= 2, onclick: () => showForm("parent", id) },
         h("span", { class: "action-icon", "aria-hidden": "true" }, "↑"), "Add parent"),
@@ -419,25 +1162,74 @@ function showPerson(id, { centre = false, move = true } = {}) {
         h("span", { class: "action-icon", "aria-hidden": "true" }, "↓"), "Add child"),
       h("button", { class: "action", onclick: () => showForm("spouse", id) },
         h("span", { class: "action-icon", "aria-hidden": "true" }, "↔"), "Add spouse")),
-    parents.length >= 2 && h("p", { class: "hint" }, "Both parents are added."),
+    h("button", {class:"text-btn add-sibling", onclick:()=> {
+      if (parents.length) showForm("sibling", id);
+      else if (window.confirm("Siblings need a shared parent. Add a parent first?")) showForm("parent",id,true);
+    }}, "Add sibling"),
+    parents.length >= 2 && h("p", { class: "hint" }, "Both parents are added."));
+
+  panel.replaceChildren(...[
+    makeGrabber(),
+    h("div", { class: "card-top" },
+      h("button", { class: "text-btn", onclick: () => edit.showEdit(id) }, "Edit"),
+      h("button", { class: "icon-btn", "aria-label": "Close", onclick: dismissPanel }, "×")),
+    cardKicker(id, isMe, me, rel),
+    h("h2", { class: "person-name", dir: "auto" }, store.fullName(p)),
+    p.nickname && h("p",{class:"person-side",dir:"auto"},"Also known as " + p.nickname),
+    store.lineageLabel(p) && h("p", { class: "person-lineage", dir: "auto" }, store.lineageLabel(p)),
+    side && h("p", { class: "person-side" }, side),
+    ...alsoText(rel).map((t) => h("p", { class: "person-side" }, t)),
+    quickActions.length > 0 && h("div", { class: "card-quick" }, ...quickActions),
+    relativeLinks(parents,spouses,siblings,children),
     !me && h("section", { class: "me-box" },
       h("p", { class: "hint" }, "Is this you? Say so, and everyone’s card will show how they are related to you."),
       h("button", { class: "btn small", onclick: () => setMe(id) }, "This is me")),
     !isMe && rel.path.length > 1 && connectionSection(rel),
     rel.kind === "none" && branchBox(id),
+    addSection,
     group("Parents", parents, parentWord),
     group(spouses.length > 1 ? "Spouses" : "Spouse", spouses, (s) => store.spouseWord(id, s.id)),
+    siblings.length > 0 && group("Siblings", siblings,
+      c => "Shared " + store.parentsOf(c.id).filter(pa => parents.some(x => x.id === pa.id)).map(parentWord).join(" and ").toLowerCase()),
     group("Children", children, (c) => store.parentsLabel(c) || childWord(c)),
     ...missingParentBoxes(p, spouses),
     me && h("div", { class: "me-switch" }, isMe
       ? h("button", { class: "text-btn plain", onclick: () => setMe(null) }, "This isn’t me")
       : h("button", { class: "text-btn plain", onclick: () => setMe(id) }, "This is me")),
   ].filter(Boolean));
+  setPanelSnap(panelSnap);
   if (!samePerson) panel.scrollTop = 0;
   document.body.style.setProperty("--panel-h", panel.offsetHeight + "px");
   document.body.style.setProperty("--panel-w", panel.offsetWidth + "px");
   chart.select(id);
-  if (move) chart.centreOn(id, { onlyIfHidden: !centre });
+  drawLineBar();
+  if (move) chart.centreOn(id, {onlyIfHidden:!centre, adjacent:true});
+}
+
+// Direct links on the card avoid a long scroll through the relationship details.
+// Larger groups still have the full list of names below.
+function relativeLinks(parents, spouses, siblings, children) {
+  const links = h("div",{class:"relative-links"});
+  const add = (label,list) => {
+    if (!list.length) return;
+    const group = h("div",{class:"relative-row"},h("span",{},label));
+    for (const p of list.slice(0,4)) {
+      const repeated = list.some(q=>q.id !== p.id && q.first===p.first);
+      group.append(h("button",{class:"relative-jump","data-person":p.id, dir:"auto",
+        title:store.fullName(p),"aria-label":"Go to " + store.fullName(p),onclick:()=>visit(p.id)},
+        repeated ? store.fullName(p) : p.first));
+    }
+    if (list.length>4) group.append(h("button",{class:"relative-more",onclick:()=>{
+      const heading = [...panel.querySelectorAll(".group-title")].find(n=>n.textContent===label);
+      heading?.scrollIntoView({block:"start"});
+    }},"+"+(list.length-4)));
+    links.append(group);
+  };
+  add("Parents",parents);
+  add(spouses.length>1 ? "Spouses" : "Spouse",spouses);
+  add("Siblings",siblings);
+  add("Children",children);
+  return links;
 }
 
 // The small line above the name: "You", "Your aunt", "Not yet connected to you".
@@ -453,8 +1245,7 @@ function setMe(id) {
   const p = id && store.getPerson(id);
   store.change(() => store.setMe(id), p
     ? { message: `${store.fullName(p)} is now you.`, detail: "Everyone’s card now says how they are related to you.", offerUndo: true }
-    : { message: "Nobody is set as you now.", detail: "Tap anyone and choose This is me to set it again.", offerUndo: true });
-  if (p) chart.centreOn(id, { onlyIfHidden: true });
+    : { message: "Nobody is set as you now.", detail: "Tap anyone and choose This is me to set it again.", offerUndo: true }).then(() => { if (p) chart.centreOn(id, { onlyIfHidden: true }); }).catch(err => window.alert(err.message));
 }
 
 // ---- Someone in a separate branch: how to join it to the tree ----
@@ -496,10 +1287,10 @@ function branchBox(id) {
 
 function missingParentBoxes(p, spouses) {
   const boxes = [];
-  for (const s of spouses) {
+  for (const s of spouses.filter(s=>!store.isFormerSpouse(p.id,s.id))) {
     for (const [has, missing] of [[p, s], [s, p]]) {
       const kids = store.onlyParentChildren(has.id, missing.id).sort(byName);
-      if (kids.length) boxes.push(missingParentBox(has, missing, kids));
+      for (const kid of kids) boxes.push(missingParentBox(has, missing, [kid]));
     }
   }
   return boxes;
@@ -514,7 +1305,7 @@ function missingParentBox(has, missing, kids) {
   const link = () => {
     store.change(() => {
       for (const c of kids) if (!store.checkParentLink(missing.id, c.id)) store.linkParent(missing.id, c.id);
-    }, { message: `${missing.first} was linked as ${their} ${word}.` });
+    }, { message: `${missing.first} was linked as ${their} ${word}.` }).catch(err => window.alert(err.message));
   };
   return h("section", { class: "dup missing-parent" },
     kicker("Missing a parent?"),
@@ -530,7 +1321,7 @@ function missingParentBox(has, missing, kids) {
 // kind "first" is the first person in a new tree, for someone who skipped adding themselves.
 // kind "branch" starts a separate branch: someone not linked to anyone yet.
 
-function showForm(kind, anchorId) {
+function showForm(kind, anchorId, followSibling = false) {
   const anchor = anchorId ? store.getPerson(anchorId) : null;
   const anchorName = anchor ? store.fullName(anchor) : "";
   const parents = anchor ? store.parentsOf(anchor.id) : [];
@@ -543,7 +1334,9 @@ function showForm(kind, anchorId) {
   let former = false;
   let segment = null;
 
-  if (kind === "branch" || kind === "first") {
+  if (kind === "sibling") {
+    segment = makeSegment("Brother or sister", [["m","Brother"],["f","Sister"]], null, v=>{gender=v;update();});
+  } else if (kind === "branch" || kind === "first") {
     segment = makeSegment("Male or female", [["m", "Male"], ["f", "Female"]], null, (v) => { gender = v; update(); });
   } else if (kind === "me") {
     segment = makeSegment("Are you", [["m", "Male"], ["f", "Female"]], null, (v) => { gender = v; update(); });
@@ -564,7 +1357,7 @@ function showForm(kind, anchorId) {
     ? makeSegment("Husband or wife", [["m", "Husband"], ["f", "Wife"]], null, (v) => { gender = v; update(); })
     : null;
 
-  // ---- Someone already in the tree (adding a spouse) ----
+  // ---- Someone already in the tree ----
   // Cousins who married, or anyone added before the marriage was: pick them instead of typing a name.
   let pickedId = null;
   let pickMode = false;
@@ -576,31 +1369,38 @@ function showForm(kind, anchorId) {
   const pickInput = h("input", {
     type: "search",
     class: "search-input",
+    dir: "auto",
     placeholder: "Search by name",
-    "aria-label": "Who are they married to? Search by name",
+    "aria-label": "Search by name",
     autocomplete: "off",
     autocapitalize: "words",
     spellcheck: "false",
     enterkeyhint: "search",
   });
-  if (kind === "spouse") {
+  if (["spouse","parent","child","sibling"].includes(kind)) {
     whoSeg = makeSegment("Who", [["new", "Someone new"], ["tree", "Already in the tree"]], "new", (v) => {
       pickMode = v === "tree";
-      contextKicker.textContent = pickMode ? "Spouse" : context[0];
+      contextKicker.textContent = pickMode ? "Already in the tree" : context[0];
       if (!pickMode) { pickedId = null; gender = newGender; }
-      for (const el of [first.el, father.el, family.el, groupHint, spouseGenderSeg]) if (el) el.hidden = pickMode;
+      for (const el of [first.el, father.el, family.el, groupHint, spouseGenderSeg, kind === "spouse" ? null : segment]) if (el) el.hidden = pickMode;
       pickEl.hidden = !pickMode;
       drawPick();
       update();
       if (pickMode) pickInput.focus();
     });
-    pickInput.addEventListener("input", () => drawPick());
+    whoSeg.dataset.clean = "true";
+    pickInput.addEventListener("input", () => {
+      pickedId = null;
+      gender = newGender;
+      drawPick();
+      update();
+    });
     pickInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); pickList.querySelector(".link-pick:not(:disabled)")?.click(); }
     });
     pickEl = h("div", { class: "pick-existing", hidden: true },
       h("div", { class: "field" },
-        h("span", { class: "field-label" }, `Who is ${anchor.first} married to?`),
+        h("span", { class: "field-label" }, `Find the ${kind} of ${anchor.first}`),
         h("label", { class: "search-box" }, searchIcon(), pickInput)),
       pickList,
       pickChanges);
@@ -608,8 +1408,8 @@ function showForm(kind, anchorId) {
 
   // ---- Name fields ----
   const field = (name, label) => {
-    const input = h("input", { name, autocomplete: "off", autocapitalize: "words", spellcheck: "false" });
-    input.addEventListener("input", () => { touched.add(name); update(); });
+    const input = h("input", { name, dir: "auto", autocomplete: "off", autocapitalize: "words", spellcheck: "false" });
+    input.addEventListener("input", () => { touched.add(name); dismissed.clear(); update(); });
     const hint = h("p", { class: "field-hint" });
     return { input, hint, el: h("label", { class: "field" }, h("span", { class: "field-label" }, label), input, hint) };
   };
@@ -625,9 +1425,9 @@ function showForm(kind, anchorId) {
     const spouses = store.spousesOf(anchor.id);
     if (spouses.length) {
       const current = spouses.filter((s) => !store.spouseWord(anchor.id, s.id).startsWith("Former"));
-      otherParent = (current[current.length - 1] || spouses[spouses.length - 1]).id;
+      otherParent = spouses.length === 1 && current.length === 1 ? current[0].id : null;
       const options = [...spouses.map((s) => [s.id, store.fullName(s), store.spouseWord(anchor.id, s.id)]),
-        ["", "Not in the tree yet", "You can add them later"]];
+        ["", "Unknown or not listed", "Leave the other parent blank"]];
       otherParentEl = h("div", { class: "field" },
         h("span", { class: "field-label" }, "Other parent"),
         h("div", { class: "choices", role: "radiogroup" }, options.map(([value, label, sub]) => {
@@ -640,10 +1440,19 @@ function showForm(kind, anchorId) {
   }
 
   // ---- Link the two parents (adding a second parent) ----
+  const shared = new Set(parents.map(p=>p.id));
+  const sharedEl = kind === "sibling" && h("div",{class:"field"},
+    h("span",{class:"field-label"},"Which parents do they share?"),
+    h("div",{class:"choices"},parents.map(pa=>h("label",{class:"choice"},
+      h("input",{type:"checkbox",checked:true,onchange:e=>{
+        if(e.target.checked) shared.add(pa.id); else shared.delete(pa.id);
+        suggest(); update(); if (pickMode) drawPick();
+      }}),store.fullName(pa)))),
+    h("p",{class:"hint"},"Select at least one shared parent."));
   let marry = null;
   let marryEl = null;
   if (kind === "parent" && parents.length === 1) {
-    marry = h("input", { type: "checkbox", checked: true });
+    marry = h("input", { type: "checkbox" });
     marry.addEventListener("change", () => update());
     marryEl = h("label", { class: "choice single" }, marry,
       h("span", { class: "row-text" },
@@ -653,7 +1462,7 @@ function showForm(kind, anchorId) {
 
   // ---- Their children (adding a spouse) ----
   // Children of the tapped person who have only them as a parent can get the new
-  // husband or wife as their other parent too. Ticked when this is the only marriage.
+  // husband or wife as their other parent too. Each child needs an explicit choice.
   const kidBoxes = [];
   let kidsEl = null;
   const kidsLabel = h("span", { class: "field-label" });
@@ -661,7 +1470,7 @@ function showForm(kind, anchorId) {
     const kids = store.onlyParentChildren(anchor.id, null).sort(byName);
     const firstMarriage = store.spousesOf(anchor.id).length === 0;
     for (const c of kids) {
-      const input = h("input", { type: "checkbox", value: c.id, checked: firstMarriage });
+      const input = h("input", { type: "checkbox", value: c.id, checked: false });
       input.addEventListener("change", () => update());
       kidBoxes.push(input);
     }
@@ -672,7 +1481,7 @@ function showForm(kind, anchorId) {
             h("span", { class: "row-name" }, store.fullName(c)),
             h("span", { class: "row-sub" }, `${childWord(c)} of ${anchor.first}`))))),
         h("p", { class: "field-hint" }, firstMarriage
-          ? "Untick anyone from another marriage."
+          ? "Select only their shared children."
           : `${anchor.first} has another marriage, so tick only the children from this one.`));
     }
   }
@@ -685,15 +1494,25 @@ function showForm(kind, anchorId) {
   const values = () => ({ first: first.input.value, father: father.input.value, family: family.input.value, gender });
 
   const linkProblem = (other) =>
-    kind === "parent" ? store.checkParentLink(other.id, anchor.id)
+    other.id === anchor?.id ? "Choose a different person."
+    : kind === "sibling" ? siblingProblem(other.id)
+    : kind === "parent" ? store.checkParentLink(other.id, anchor.id)
     : kind === "child" ? store.checkParentLink(anchor.id, other.id)
     : kind === "spouse" ? store.checkSpouseLink(anchor.id, other.id)
     : null;
 
+  function siblingProblem(id) {
+    const ps = store.parentsOf(id).map(p=>p.id);
+    const add = [...shared].filter(pid=>!ps.includes(pid));
+    if (!add.length) return "They already share these parents.";
+    if (ps.length + add.length > 2) return "Choose only the parent they share.";
+    return add.map(pid=>store.checkParentLink(pid,id)).find(Boolean);
+  }
   function drawDup() {
     if (kind === "me" || kind === "first") return (dupBox.hidden = true);
-    const match = store.findMatches(values()).find((m) => m.id !== anchor?.id && !dismissed.has(m.id));
+    const match = store.findMatches(values()).find((m) => !dismissed.has(m.id));
     if (!match) return (dupBox.hidden = true);
+    saveBtn.disabled = true;
     if (kind === "branch") {
       // Starting a branch with someone who is already in: open them instead of adding a copy.
       const desc = [store.parentsLabel(match) || "Parents not added yet",
@@ -701,26 +1520,26 @@ function showForm(kind, anchorId) {
       dupBox.hidden = false;
       dupBox.replaceChildren(
         kicker("Already in the tree"),
-        h("p", { class: "dup-name" }, store.fullName(match)),
+        h("p", { class: "dup-name", dir: "auto" }, store.fullName(match)),
         h("p", { class: "row-sub" }, desc),
         h("p", {}, "Is this a different person with the same name?"),
         h("div", { class: "dup-actions" },
-          h("button", { type: "button", class: "text-btn", onclick: () => { dismissed.add(match.id); drawDup(); } }, "Yes, someone else"),
+          h("button", { type: "button", class: "text-btn", onclick: () => { dismissed.add(match.id); update(); } }, "Yes, someone else"),
           h("button", { type: "button", class: "text-btn plain", onclick: () => { closeSheet(); showPerson(match.id, { centre: true }); } },
             `No, open ${match.first}`)));
       return;
     }
     const problem = linkProblem(match);
-    const desc = [store.parentsLabel(match), relLabel(match.id), problem].filter(Boolean).join(" · ");
+    const desc = [store.parentsLabel(match,{full:true}), lineName(store.getData(),lines.lineFor(store.getData(),match.id)), relLabel(match.id), problem].filter(Boolean).join(" · ");
     dupBox.hidden = false;
     dupBox.replaceChildren(
       kicker("Already in the tree"),
-      h("p", { class: "dup-name" }, store.fullName(match)),
+      h("p", { class: "dup-name", dir: "auto" }, store.fullName(match)),
       desc && h("p", { class: "row-sub" }, desc),
       h("p", {}, problem ? "They cannot be linked this way." : "Is this the same person? Link them instead of adding a copy."),
       h("div", { class: "dup-actions" },
-        !problem && h("button", { type: "button", class: "btn", onclick: () => save(match.id) }, `Link to ${match.first}`),
-        h("button", { type: "button", class: "text-btn", onclick: () => { dismissed.add(match.id); drawDup(); } }, "No, someone else")));
+        !problem && h("button", { type: "button", class: "btn", onclick: () => { whoSeg.querySelectorAll("button")[1].click(); pickInput.value = store.fullName(match); pickedId = match.id; gender = match.gender; drawPick(); update(); } }, `Link to ${match.first}`),
+        h("button", { type: "button", class: "text-btn", onclick: () => { dismissed.add(match.id); update(); } }, "Different person, same name")));
   }
 
   // The people who match the search, with how each is related to the person tapped.
@@ -733,21 +1552,29 @@ function showForm(kind, anchorId) {
       // Once picked, only they show, so what changes is in view. Tap them again to pick someone else.
       rows.push(pickRow(data, pickedId), h("p", { class: "hint" }, "Tap them again to choose someone else."));
     } else if (!query) {
-      rows.push(h("p", { class: "hint" }, "Type their name to find them. Cousins and other relatives can be picked too."));
+      rows.push(h("p", { class: "hint" }, "Type a name to find someone in your tree."));
     } else {
       const found = findPeople(data, query);
       const all = [...found.named, ...found.other].flatMap((e) => (e.same ? e.items : [e])).map((e) => e.id)
         .filter((x) => x !== anchor.id);
       // Not anyone who can't be their spouse: someone they are already married to,
       // or their own parent, child or grandchild. Say why instead of hiding them silently.
-      const ids = all.filter((x) => !store.checkSpouseLink(anchor.id, x));
-      const blocked = all.filter((x) => store.checkSpouseLink(anchor.id, x));
+      const ids = all.filter((x) => !linkProblem(data.people[x]));
+      const blocked = all.filter((x) => linkProblem(data.people[x]));
       // Husbands for a woman, wives for a man, first.
       const fits = (x) => !anchor.gender || !data.people[x].gender || data.people[x].gender !== anchor.gender;
-      ids.sort((a, b) => fits(b) - fits(a));
+      if (kind === "spouse") ids.sort((a, b) => fits(b) - fits(a));
       if (!all.length) rows.push(h("p", { class: "hint" }, `No one in the tree is called “${query}”.`));
-      for (const x of blocked.slice(0, 3)) rows.push(h("p", { class: "hint" }, whyNotSpouse(data, x)));
-      for (const x of ids.slice(0, 12)) rows.push(pickRow(data, x));
+      for (const x of blocked.slice(0, 3)) {
+        const person = data.people[x];
+        const ctxBits = [
+          store.parentsLabel(person, { full: true }),
+          lineName(data, lines.lineFor(data, x)),
+        ].filter(Boolean).join(" · ");
+        const msg = kind === "spouse" ? whyNotSpouse(data, x) : store.fullName(person) + " · " + linkProblem(person);
+        rows.push(h("p", { class: "hint", dir: "auto" }, msg, ctxBits && h("span", { class: "row-sub" }, " (" + ctxBits + ")")));
+      }
+      for (const x of ids.slice(0, 12)) rows.push(pickRow(data, x, all));
     }
     pickList.replaceChildren(...rows);
     drawPickChanges(data);
@@ -762,12 +1589,15 @@ function showForm(kind, anchorId) {
     return `${store.fullName(o)} is ${anchor.first}’s ${rel.words}, so they can’t be married.`;
   }
 
-  function pickRow(data, x) {
+  function pickRow(data, x, peerIds = []) {
     const o = data.people[x];
     const rel = relationship(data, anchor.id, x);
     const relText = rel.kind === "none" ? `Not connected to ${anchor.first} yet` : `${anchor.first}’s ${rel.words}`;
-    const why = store.checkSpouseLink(anchor.id, x);
+    const why = linkProblem(o);
     const picked = pickedId === x;
+    const dup = peerIds.filter((id) => store.fullName(data.people[id]) === store.fullName(o)).length > 1;
+    const branch = dup ? lineName(data, lines.lineFor(data, x)) : "";
+    const sub = [store.parentsLabel(o, { full: true }) || "Parents not added yet", branch].filter(Boolean).join(" · ");
     return h("button", {
       type: "button",
       class: "link-pick" + (picked ? " picked" : ""),
@@ -776,15 +1606,19 @@ function showForm(kind, anchorId) {
       onclick: () => {
         pickedId = picked ? null : x;
         gender = pickedId ? store.getPerson(pickedId).gender : newGender;
+        if (otherParentEl) {
+          otherParent = null;
+          otherParentEl.querySelector('input[value=""]').checked = true;
+        }
         drawPick();
         update();
       },
     },
     h("span", { class: "radio-dot", "aria-hidden": "true" }),
     h("span", { class: "row-text" },
-      h("span", { class: "row-name" }, store.fullName(o)),
+      h("span", { class: "row-name", dir: "auto" }, store.fullName(o)),
       h("span", { class: "link-rel" + (rel.kind === "none" ? " none" : "") }, relText),
-      h("span", { class: "row-sub" }, store.parentsLabel(o) || "Parents not added yet"),
+      h("span", { class: "row-sub", dir: "auto" }, sub),
       why && h("span", { class: "row-sub link-why" }, why)));
   }
 
@@ -792,6 +1626,11 @@ function showForm(kind, anchorId) {
   function drawPickChanges(data) {
     const o = pickedId && data.people[pickedId];
     if (!o) return pickChanges.replaceChildren();
+    if (kind !== "spouse") {
+      const why = linkProblem(o);
+      return pickChanges.replaceChildren(kicker("What changes"), h("p",{class:why?"error":"link-line"},
+        why || store.fullName(o) + " becomes " + anchor.first + "’s " + kind + "."));
+    }
     const word = o.gender === "m" ? "husband" : o.gender === "f" ? "wife" : "spouse";
     const rel = relationship(data, anchor.id, o.id);
     const lines = [h("p", { class: "link-line" }, `${o.first} becomes ${anchor.first}’s ${former ? "former " + word : word}.`)];
@@ -812,7 +1651,11 @@ function showForm(kind, anchorId) {
     if (!touched.has(f.input.name)) f.input.value = value || "";
   }
   function suggest() {
-    if (kind === "child") {
+    if (kind === "sibling") {
+      const dad = parents.find(p => shared.has(p.id) && p.gender === "m");
+      setIfUntouched(father,dad?.first);
+      setIfUntouched(family,dad?.family);
+    } else if (kind === "child") {
       // A child takes the father's first name and family name.
       const dad = anchor.gender === "f" ? store.getPerson(otherParent) : anchor;
       setIfUntouched(father, dad?.gender !== "f" ? dad?.first : "");
@@ -829,6 +1672,7 @@ function showForm(kind, anchorId) {
   }
 
   // ---- How they will relate to you, before saving ----
+  const summary = h("p",{class:"hint link-summary","aria-live":"polite"});
   const relWords = h("p", { class: "relate-words" });
   const relSide = h("p", { class: "person-side" });
   // Hidden when nobody is set as you, as there is no "you" to relate them to.
@@ -856,6 +1700,8 @@ function showForm(kind, anchorId) {
     if (kind === "parent") {
       d.parents.push({ parent: id, child: anchor.id });
       if (marry?.checked) d.spouses.push({ a: parents[0].id, b: id, former: false });
+    } else if (kind === "sibling") {
+      for (const parent of shared) d.parents.push({ parent,child:id });
     } else if (kind === "child") {
       d.parents.push({ parent: anchor.id, child: id });
       if (otherParent) d.parents.push({ parent: otherParent, child: id });
@@ -869,7 +1715,7 @@ function showForm(kind, anchorId) {
   }
 
   // ---- Title, save button and what it says ----
-  const titles = { me: "Add yourself", first: "Add the first person", parent: "Add a parent", child: "Add a child", spouse: "Add a spouse", branch: "New branch" };
+  const titles = { sibling:"Add a sibling", me: "Add yourself", first: "Add the first person", parent: "Add a parent", child: "Add a child", spouse: "Add a spouse", branch: "New branch" };
   const saveBtn = h("button", { type: "submit", class: "btn small", form: "person-form" }, "Add");
   const error = h("p", { class: "error", role: "alert" });
 
@@ -879,7 +1725,17 @@ function showForm(kind, anchorId) {
     else if (kind === "parent") saveBtn.textContent = gender === "f" ? "Add mother" : "Add father";
     else if (kind === "branch") saveBtn.textContent = "Start branch";
     else saveBtn.textContent = pickMode ? "Link" : "Add";
-    saveBtn.disabled = pickMode ? !pickedId || !!store.checkSpouseLink(anchor.id, pickedId) : !first.input.value.trim() || !gender;
+    saveBtn.disabled = (kind === "sibling" && !shared.size) || (pickMode
+      ? !pickedId || !!linkProblem(store.getPerson(pickedId)) : !first.input.value.trim() || !gender);
+    if (pickMode) saveBtn.textContent = pickedId ? "Link " + store.getPerson(pickedId).first : "Link";
+    const names = ids => ids.map(id=>store.fullName(store.getPerson(id))).join(", ");
+    const added = [];
+    if (kind === "sibling") added.push("Shared parents: " + (names([...shared]) || "Choose at least one"));
+    if (otherParentEl) added.push("Other parent: " + (otherParent ? names([otherParent]) : "No extra link"));
+    if (marry?.checked) added.push("Also link as spouses");
+    if (pickedKids().length) added.push("Also a parent of " + names(pickedKids()));
+    summary.textContent = added.join(" · ");
+    summary.hidden = !added.length;
     if (pickMode) { dupBox.hidden = true; drawPickChanges(store.getData()); drawRelate(); return; }
     drawDup();
     drawRelate();
@@ -887,6 +1743,7 @@ function showForm(kind, anchorId) {
 
   const spouseOf = gender === "m" ? "Husband of " : gender === "f" ? "Wife of " : "Spouse of ";
   const context = {
+    sibling: ["New sibling","Sibling of " + anchorName],
     me: ["You", "Every tree starts with one person"],
     first: ["First person", "Start with anyone in the family. If you are in this tree, you can say which person is you later, from their card."],
     parent: ["New parent", "Parent of " + anchorName],
@@ -898,22 +1755,26 @@ function showForm(kind, anchorId) {
   const contextKicker = kicker(context[0]);
 
   // ---- Saving ----
-  function save(existingId) {
+  async function save(existingId) {
+    if (saveBtn.disabled) return;
+    saveBtn.disabled = true;
     error.textContent = "";
     try {
-      const newId = store.change(() => {
+      const newId = await store.change(() => {
         const id = existingId || store.addPerson(values()).id;
         if (kind === "me") store.setMe(id);
         else if (kind === "branch" || kind === "first") { /* not linked to anyone yet */ }
-        else if (kind === "parent") {
+        else if (kind === "sibling") {
+          for (const pid of shared) if (!store.parentsOf(id).some(p => p.id === pid)) store.linkParent(pid,id);
+        } else if (kind === "parent") {
           store.linkParent(id, anchor.id);
-          if (marry?.checked && !store.checkSpouseLink(id, parents[0].id)) store.linkSpouse(parents[0].id, id);
+          if (marry?.checked && !store.spousesOf(id).some(s=>s.id===parents[0].id)) store.linkSpouse(parents[0].id, id);
         } else if (kind === "child") {
           store.linkParent(anchor.id, id);
-          if (otherParent && !store.checkParentLink(otherParent, id)) store.linkParent(otherParent, id);
+          if (otherParent && !store.parentsOf(id).some(p=>p.id===otherParent)) store.linkParent(otherParent, id);
         } else {
           store.linkSpouse(anchor.id, id, former);
-          for (const c of pickedKids()) if (!store.checkParentLink(id, c)) store.linkParent(id, c);
+          for (const c of pickedKids()) if (!store.parentsOf(c).some(p=>p.id===id)) store.linkParent(id, c);
         }
         return id;
       }, (id) => {
@@ -929,19 +1790,23 @@ function showForm(kind, anchorId) {
       else if (kind !== "me" && kind !== "first") {
         // Someone added inside a folded branch: open it, so they show.
         if (chart && newId && !chart.has(newId)) revealPerson(newId);
-        showPerson(anchor.id, { move: false });
+        showPerson(anchor.id, { centre: true });
+        if (followSibling) return showForm("sibling",anchor.id);
+        const actions = [["View person",()=>visit(newId)]];
+        if (["child","sibling"].includes(kind)) actions.push(["Add another",()=>showForm(kind,anchor.id)]);
+        undo.show(store.lastChange(),true,actions);
       }
     } catch (err) {
       error.textContent = err.message;
+      update(); error.scrollIntoView({block:"nearest"});
     }
   }
 
   const form = h("form", { id: "person-form", class: "person-form" },
-    whoSeg, segment, spouseGenderSeg,
-    first.el, father.el, family.el, groupHint,
+    summary, whoSeg, segment, spouseGenderSeg,
+    first.el, father.el, family.el, dupBox, groupHint,
     pickEl,
-    otherParentEl, marryEl, kidsEl,
-    dupBox,
+    sharedEl, otherParentEl, marryEl, kidsEl,
     relateBox,
     error);
   form.addEventListener("submit", (e) => {
@@ -951,7 +1816,7 @@ function showForm(kind, anchorId) {
 
   openSheet(h("div", {},
     h("div", { class: "form-bar" },
-      h("button", { type: "button", class: "text-btn plain", onclick: closeSheet }, "Cancel"),
+      h("button", { type: "button", class: "text-btn plain", onclick: sheetDismiss }, "Cancel"),
       h("h2", { class: "form-title" }, titles[kind]),
       saveBtn),
     contextKicker,
@@ -964,24 +1829,37 @@ function showForm(kind, anchorId) {
 
 // ---- Start ----
 
+function storageNotice() {
+  let bar = document.getElementById("storage-notice");
+  if (!store.stale()) return bar?.remove();
+  if (bar) return;
+  bar = h("div",{id:"storage-notice",class:"reminder-bar",role:"alert"},
+    h("span",{},"The saved tree changed or cannot be read. Copy any draft before you reload."),
+    h("button",{class:"btn small",onclick:()=>location.reload()},"Reload"));
+  main.before(bar);
+}
+window.addEventListener("storage",storageNotice);
+window.addEventListener("pageshow",storageNotice);
+storageNotice();
 store.onChange(renderHome);
 renderHome();
 
 document.getElementById("menu-btn").addEventListener("click", backup.showMenu);
 // Search: the person picked opens on the chart, even inside a folded branch.
 search.init((id) => {
-  if (chart) showPerson(id, { centre: true });
+  if (chart) visit(id);
 });
-// Mac: the Relationship finder button at the top. On a phone it is in the ··· menu.
+// Top bar Relationship finder button: icon+label on Mac, 44x44 icon on phone (also in ··· menu).
 document.querySelector(".top").append(
-  h("button", { class: "finder-open", onclick: () => (finder.isOpen() ? closePanel() : openFinder()) },
-    finderIcon(), h("span", {}, "Relationship finder")));
+  h("button", { class: "finder-open", "aria-label": "Relationship finder", title: "Relationship finder", onclick: () => (finder.isOpen() ? closePanel() : openFinder()) },
+    finderIcon(), h("span", { class: "finder-label" }, "Relationship finder")));
 undo.init();
 // After linking a branch: show the person who was linked. With the relationship finder open,
 // it stays open and now shows the answer.
 link.init({ onLinked: (id) => { if (chart && !finder.isOpen()) showPerson(id, { centre: true }); } });
 backup.init({
   onFinder: openFinder,
+  onVisit: visit,
   onBranch: () => { if (store.hasPeople()) showForm("branch"); },
   // A new tree came in from a file: draw it fresh and centre on "me".
   onImported: () => {

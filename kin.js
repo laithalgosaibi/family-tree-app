@@ -140,21 +140,35 @@ function blood(ix, fromId, toId, more = true) {
   }).sort((x, y) => (x.a + x.b) - (y.a + y.b) || x.a - y.a);
 
   const best = options[0];
-  // The line: up from the first person to the shared ancestor, then down to the second.
-  const upLine = [];
-  for (let id = best.c; id !== undefined; id = up1.next.get(id)) upLine.unshift(id);
-  const downLine = [];
-  for (let id = up2.next.get(best.c); id !== undefined; id = up2.next.get(id)) downLine.push(id);
+  const buildPath = (opt) => {
+    const up = [];
+    for (let id = opt.c; id !== undefined; id = up1.next.get(id)) up.unshift(id);
+    const down = [];
+    for (let id = up2.next.get(opt.c); id !== undefined; id = up2.next.get(id)) down.push(id);
+    return [...up, ...down];
+  };
+  const bestPath = buildPath(best);
 
   // Other ways they are related, e.g. a cousin on both your father's and mother's side.
   // The same words on the same side are one relationship (through a grandfather and grandmother).
   // When parents are related to each other, a person can be related through each parent
   // in a different way, so look up through each parent on their own too.
-  const others = options.slice(1);
+  const others = options.slice(1).map((o) => ({
+    ...o,
+    path: buildPath(o),
+    common: o.a > 0 && o.b > 0 ? [o.c] : [],
+  }));
   if (more) {
     for (const p of ix.parents(fromId)) {
       const r = blood(ix, p, toId, false);
-      if (r && r.a >= 1) others.push({ a: r.a + 1, b: r.b, half: r.half, via: p, words: bloodWord(r.a + 1, r.b, g, r.half) });
+      if (r && r.a >= 1) {
+        others.push({
+          a: r.a + 1, b: r.b, half: r.half, via: p,
+          words: bloodWord(r.a + 1, r.b, g, r.half),
+          path: [fromId, ...r.path],
+          common: r.common ? [r.common] : [],
+        });
+      }
     }
   }
   const keyOf = (o) => o.words + "|" + (sideMatters(o) ? o.via : "");
@@ -164,11 +178,11 @@ function blood(ix, fromId, toId, more = true) {
     const key = keyOf(o);
     if (seen.has(key) || (best.via === "both" && o.words === best.words)) continue;
     seen.add(key);
-    also.push({ words: o.words, via: sideMatters(o) ? o.via : null });
+    also.push({ words: o.words, via: sideMatters(o) ? o.via : null, kind: "blood", path: o.path || null, common: o.common || [] });
   }
   return {
     a: best.a, b: best.b, half: best.half, words: best.words, via: best.via,
-    path: [...upLine, ...downLine],
+    path: bestPath,
     common: best.a > 0 && best.b > 0 ? best.c : null,
     also,
   };
@@ -190,7 +204,9 @@ function spouseWord(ix, fromId, toId) {
 
 // Joins two neighbouring steps into one word where English has one:
 // wife's father is father-in-law, father's wife is stepmother, and so on.
+// Never collapses a divorced/former marriage into step-parent/step-sibling/in-law.
 function merge(ix, x, y) {
+  if (x.former || y.former) return null;
   const g = y.gender;
   const is = (s, a, b) => s.type === "blood" && s.a === a && s.b === b && !s.half;
   if (x.type === "spouse") {
@@ -219,9 +235,10 @@ function describeChain(ix, path) {
     if (end > start) steps.push({ type: "blood", ...last, from: path[start], to: path[end], gender: ix.gender(path[end]) });
   };
   for (let i = 1; i < path.length; i++) {
-    if (ix.spouse(path[i - 1], path[i])) {
+    const spLink = ix.spouse(path[i - 1], path[i]);
+    if (spLink) {
       close(i - 1);
-      steps.push({ type: "spouse", words: spouseWord(ix, path[i - 1], path[i]), from: path[i - 1], to: path[i], gender: ix.gender(path[i]) });
+      steps.push({ type: "spouse", former: !!spLink.former, words: spouseWord(ix, path[i - 1], path[i]), from: path[i - 1], to: path[i], gender: ix.gender(path[i]) });
       start = i;
       last = null;
       continue;
@@ -259,16 +276,18 @@ function inLaws(ix, fromId, toId) {
   // Through your own husband or wife: their father, sister, son.
   for (const s of ix.spouses(fromId)) {
     if (s === toId) continue;
+    const sp = ix.spouse(fromId, s);
     const r = blood(ix, s, toId, false);
-    const m = r && merge(ix, { type: "spouse" }, step(r, ix.gender(toId)));
-    if (m && m.type === "in-law") out.push({ words: m.words, via: { spouse: s } });
+    const m = r && merge(ix, { type: "spouse", former: !!sp?.former }, step(r, ix.gender(toId)));
+    if (m && m.type === "in-law") out.push({ words: m.words, via: { spouse: s }, kind: "marriage", path: [fromId, ...r.path], common: r.common ? [r.common] : [] });
   }
   // Through their husband or wife: your sister's husband, your son's wife.
   for (const s of ix.spouses(toId)) {
     if (s === fromId) continue;
+    const sp = ix.spouse(toId, s);
     const r = blood(ix, fromId, s, false);
-    const m = r && merge(ix, step(r, ix.gender(s)), { type: "spouse", gender: ix.gender(toId) });
-    if (m && m.type === "in-law") out.push({ words: m.words, via: null });
+    const m = r && merge(ix, step(r, ix.gender(s)), { type: "spouse", former: !!sp?.former, gender: ix.gender(toId) });
+    if (m && m.type === "in-law") out.push({ words: m.words, via: null, kind: "marriage", path: [...r.path, toId], common: r.common ? [r.common] : [] });
   }
   return out;
 }
@@ -276,26 +295,43 @@ function inLaws(ix, fromId, toId) {
 // ---- The answer ----
 
 export function relationship(data, fromId, toId, ix = index(data)) {
-  if (!data.people[fromId] || !data.people[toId]) return { kind: "none", words: "", path: [], common: [], also: [], via: null };
-  if (fromId === toId) return { kind: "self", words: "you", path: [fromId], common: [], also: [], via: null };
+  if (!data.people[fromId] || !data.people[toId]) {
+    return { kind: "none", words: "", path: [], common: [], also: [], via: null, altPath: null, altWords: "", altKind: null, altCommon: [], bloodPath: null };
+  }
+  if (fromId === toId) {
+    return { kind: "self", words: "you", path: [fromId], common: [], also: [], via: null, altPath: null, altWords: "", altKind: null, altCommon: [], bloodPath: null };
+  }
 
   const b = blood(ix, fromId, toId);
 
   // Married to each other: that comes first, even when they are cousins too.
   if (ix.spouse(fromId, toId)) {
-    const also = b ? [{ words: b.words, via: sideMatters(b) ? b.via : null }, ...b.also] : [];
-    return { kind: "marriage", words: spouseWord(ix, fromId, toId), via: null, path: [fromId, toId], common: [], also };
+    const also = b ? [{ words: b.words, via: sideMatters(b) ? b.via : null, kind: "blood", path: b.path, common: b.common ? [b.common] : [] }, ...b.also] : [];
+    return {
+      kind: "marriage",
+      words: spouseWord(ix, fromId, toId),
+      via: null,
+      path: [fromId, toId],
+      common: [],
+      also,
+      altPath: b ? b.path : null,
+      altWords: b ? b.words : "",
+      altKind: b ? "blood" : null,
+      altCommon: b?.common ? [b.common] : [],
+      bloodPath: b ? b.path : null,
+    };
   }
 
   if (b) {
     // A parent or child is just that, even when the parents are cousins.
-    const also = b.a + b.b === 1 ? [] : b.also.map((o) => ({ words: o.words, via: o.via }));
+    const also = b.a + b.b === 1 ? [] : b.also.map((o) => ({ words: o.words, via: o.via, kind: o.kind || "blood", path: o.path || null, common: o.common || [] }));
     // Not in a straight line (not a parent or grandchild): an in-law word can fit too.
     if (b.a > 0 && b.b > 0) {
       for (const o of inLaws(ix, fromId, toId)) {
         if (o.words !== b.words && !also.some((x) => x.words === o.words)) also.push(o);
       }
     }
+    const alt = also.find((o) => o.path && o.path.length > 1) || null;
     return {
       kind: "blood",
       words: b.words,
@@ -303,11 +339,18 @@ export function relationship(data, fromId, toId, ix = index(data)) {
       path: b.path,
       common: b.common ? [b.common] : [],
       also,
+      altPath: alt ? alt.path : null,
+      altWords: alt ? alt.words : "",
+      altKind: alt ? alt.kind : null,
+      altCommon: alt ? alt.common : [],
+      bloodPath: b.path,
     };
   }
 
   const path = pathBetween(data, fromId, toId);
-  if (path.length < 2) return { kind: "none", words: "", path: [], common: [], also: [], via: null };
+  if (path.length < 2) {
+    return { kind: "none", words: "", path: [], common: [], also: [], via: null, altPath: null, altWords: "", altKind: null, altCommon: [], bloodPath: null };
+  }
   const { steps, merged } = describeChain(ix, path);
   const words = merged.map((s) => s.words).join("'s ");
 
@@ -322,7 +365,7 @@ export function relationship(data, fromId, toId, ix = index(data)) {
   // The shared ancestor in each blood stretch, for the "Common ancestor" label.
   const common = steps.filter((s) => s.type === "blood")
     .map((s) => blood(ix, s.from, s.to)?.common).filter(Boolean);
-  return { kind: "marriage", words, via, path, common, also: [] };
+  return { kind: "marriage", words, via, path, common, also: [], altPath: null, altWords: "", altKind: null, altCommon: [], bloodPath: null };
 }
 
 // For each person on the path, what they are to `fromId`: "Father", "Great-uncle".

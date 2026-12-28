@@ -23,9 +23,12 @@ function relShort(rel) {
 }
 
 let onPick = () => {};
-let root, input, drop, list, preview;
+let root, input, drop, list, preview, openBtn;
 let rows = []; // [{ id, el }] in the order shown, for the arrow keys
 let current = -1; // which row is highlighted
+let suppressFocusDraw = false;
+let debounceTimer = null;
+const MAX_INITIAL_ROWS = 60;
 
 // Builds the search and puts it in the top bar. pick(id) is called with the person chosen.
 export function init(pick) {
@@ -33,6 +36,7 @@ export function init(pick) {
   input = h("input", {
     type: "search",
     class: "search-input",
+    dir: "auto",
     placeholder: "Search by name",
     "aria-label": "Search by name",
     autocomplete: "off",
@@ -41,18 +45,32 @@ export function init(pick) {
     enterkeyhint: "search",
   });
   const clear = h("button", { type: "button", class: "search-clear", "aria-label": "Clear", hidden: true,
-    onclick: () => { input.value = ""; draw(); input.focus(); } }, "×");
-  input.addEventListener("input", () => { clear.hidden = !input.value; draw(); });
-  input.addEventListener("focus", () => { input.select(); draw(); });
+    onclick: () => { clearTimeout(debounceTimer); input.value = ""; draw(); input.focus(); } }, "×");
+  input.addEventListener("input", () => {
+    clear.hidden = !input.value;
+    clearTimeout(debounceTimer);
+    if (Object.keys(store.getData().people).length > 600) {
+      debounceTimer = setTimeout(() => draw(), 50);
+    } else {
+      draw();
+    }
+  });
+  input.addEventListener("focus", () => {
+    if (suppressFocusDraw) { suppressFocusDraw = false; return; }
+    input.select();
+    draw();
+  });
   input.addEventListener("click", () => { if (drop.hidden) draw(); });
   input.addEventListener("keydown", onKey);
 
   list = h("div", { class: "search-list", role: "listbox", "aria-label": "Results" });
   preview = h("div", { class: "search-preview" });
   drop = h("div", { class: "search-drop", hidden: true }, list, preview);
+  drop.addEventListener("keydown", onDropKey);
 
+  openBtn = h("button", { type: "button", class: "search-open", "aria-label": "Search by name", onclick: open }, searchIcon("icon search-glass"));
   root = h("div", { class: "search" },
-    h("button", { type: "button", class: "search-open", "aria-label": "Search by name", onclick: open }, searchIcon("icon search-glass")),
+    openBtn,
     h("div", { class: "search-bar" },
       h("label", { class: "search-box" }, searchIcon("icon"), input, clear),
       h("button", { type: "button", class: "text-btn plain search-cancel", onclick: close }, "Cancel")),
@@ -92,7 +110,7 @@ function hideDrop() {
 }
 
 function onKey(e) {
-  if (e.key === "Escape") { e.preventDefault(); close(); return; }
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     if (!rows.length) return;
@@ -105,6 +123,27 @@ function onKey(e) {
   }
 }
 
+function onDropKey(e) {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    suppressFocusDraw = true;
+    close();
+    if (wide.matches) input.focus();
+    else openBtn?.focus();
+    return;
+  }
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    if (!rows.length) return;
+    const idx = rows.findIndex((r) => r.el === document.activeElement);
+    const base = idx >= 0 ? idx : current;
+    const next = Math.max(0, Math.min(rows.length - 1, base + (e.key === "ArrowDown" ? 1 : -1)));
+    highlight(next, true);
+    rows[next].el.focus();
+  }
+}
+
 function pick(id) {
   close();
   onPick(id);
@@ -112,7 +151,7 @@ function pick(id) {
 
 // ---- The results ----
 
-function draw() {
+function draw(showAll = false) {
   const query = input.value.trim();
   const data = store.getData();
   rows = [];
@@ -132,14 +171,34 @@ function draw() {
     preview.replaceChildren();
     return;
   }
-  const section = (title, entries) => entries.length > 0 && h("section", { class: "search-group" },
-    kicker(`${title} ${query} · ${entries.reduce((n, e) => n + (e.same ? e.items.length : 1), 0)}`),
-    entries.map((e) => (e.same ? sameNames(e) : resultRow(e))));
-  list.replaceChildren(...[
-    section("Named", found.named),
-    section("Father or family named", found.other),
-  ].filter(Boolean));
-  list.scrollTop = 0;
+  let remaining = showAll ? Infinity : MAX_INITIAL_ROWS;
+  const sliceEntries = (entries) => {
+    const out = [];
+    for (const e of entries) {
+      if (remaining <= 0) break;
+      const n = e.same ? e.items.length : 1;
+      out.push(e);
+      remaining -= n;
+    }
+    return out;
+  };
+  const shownNamed = sliceEntries(found.named);
+  const shownOther = sliceEntries(found.other);
+  const section = (title, allEntries, visibleEntries) => visibleEntries.length > 0 && h("section", { class: "search-group" },
+    kicker(`${title} ${query} · ${allEntries.reduce((n, e) => n + (e.same ? e.items.length : 1), 0)}`),
+    visibleEntries.map((e) => (e.same ? sameNames(e) : resultRow(e))));
+  const renderedCount = rows.length;
+  const nodes = [
+    section("Named", found.named, shownNamed),
+    section("Father or family named", found.other, shownOther),
+  ].filter(Boolean);
+  if (!showAll && rows.length < found.count) {
+    const more = found.count - rows.length;
+    nodes.push(h("button", { type: "button", class: "text-btn search-more", onclick: () => draw(true) },
+      `Show ${more} more ${more === 1 ? "result" : "results"}`));
+  }
+  list.replaceChildren(...nodes);
+  if (!renderedCount) list.scrollTop = 0;
   if (wide.matches) highlight(0, false);
 }
 
@@ -154,10 +213,10 @@ function resultRow(it, extra) {
     onpointerenter: (e) => { if (wide.matches && e.pointerType === "mouse") highlight(rows.findIndex((r) => r.el === el), false); },
   },
     h("span", { class: "result-top" },
-      h("span", { class: "result-name" }, fullName(p)),
+      h("span", { class: "result-name", dir: "auto" }, fullName(p)),
       // Nobody set as you: there is nothing to say what they are to you.
       store.getMe() && h("span", { class: "result-rel" + (it.rel.kind === "none" ? " none" : "") }, relShort(it.rel))),
-    extra || h("span", { class: "result-sub" }, store.parentsLabel(p) || "Parents not added yet"),
+    extra || h("span", { class: "result-sub", dir: "auto" }, store.parentsLabel(p) || "Parents not added yet"),
     it.spelled.length > 0 && h("span", { class: "tag plain-tag" }, "Spelled " + it.spelled.join(" ")));
   rows.push({ id: it.id, el });
   return el;
@@ -182,8 +241,8 @@ function sameNames(group) {
     h("p", { class: "same-note" }, peopleIcon(), `${group.items.length} people named ${group.name}`),
     group.items.map((it, i) => resultRow(it,
       h("span", { class: "parents-table" },
-        h("span", { class: "pt-label" }, "Father"), h("span", { class: "pt-name" }, words(fathers[i])),
-        h("span", { class: "pt-label" }, "Mother"), h("span", { class: "pt-name" }, words(mothers[i]))))));
+        h("span", { class: "pt-label" }, "Father"), h("span", { class: "pt-name", dir: "auto" }, words(fathers[i])),
+        h("span", { class: "pt-label" }, "Mother"), h("span", { class: "pt-name", dir: "auto" }, words(mothers[i]))))));
 }
 
 // Mac: highlights a row and shows that person's parents beside the list.
@@ -208,11 +267,11 @@ function drawPreview(id) {
   };
   preview.replaceChildren(...[
     data.meId && kicker(rel.kind === "self" ? "You" : rel.kind === "none" ? "Not connected to you" : rel.words),
-    h("h2", { class: "preview-name" }, fullName(p)),
+    h("h2", { class: "preview-name", dir: "auto" }, fullName(p)),
     h("p", { class: "label-caps" }, word),
     parents.length
       ? parents.map((x) => h("div", { class: "preview-parent" },
-        h("span", { class: "preview-parent-name" }, fullName(x)),
+        h("span", { class: "preview-parent-name", dir: "auto" }, fullName(x)),
         h("span", { class: "result-sub" }, relOf(x))))
       : h("p", { class: "empty" }, "Parents not added yet."),
     h("button", { type: "button", class: "btn small preview-show", onclick: () => pick(id) }, "Show on the chart ↩"),

@@ -5,7 +5,7 @@
 // Which people are in a branch, and the suggested links, come from branch.js.
 
 import * as store from "./store.js";
-import { h, kicker, openSheet, closeSheet, makeSegment, icon } from "./ui.js";
+import { h, kicker, openSheet, closeSheet, sheetDismiss, makeSegment, icon } from "./ui.js";
 import { relationship, sideWords } from "./kin.js";
 import { search, fullName } from "./find.js";
 import { branchOf, groups, suggestFor, roleWord } from "./branch.js";
@@ -39,14 +39,14 @@ export function showLink(id, { role = null, otherId = null } = {}) {
     role: role || first?.role || "parent",
     otherId: otherId || (role ? null : first?.otherId) || null,
     query: "",
-    alsoParent: true,
+    alsoParent: false,
   };
 
   // ---- How do they join your tree? ----
   const segment = makeSegment("How do they join your tree?",
     [["parent", cap(roleWord(p, "parent")) + " of"], ["child", cap(roleWord(p, "child")) + " of"], ["spouse", cap(roleWord(p, "spouse")) + " of"]],
     state.role, (v) => {
-      state.role = v;
+      state.role = v; state.alsoParent = false;
       // A suggestion for another kind of link is no longer picked.
       if (state.otherId && !suggestions.some((s) => s.otherId === state.otherId && s.role === v)) state.otherId = null;
       drawAll();
@@ -57,6 +57,7 @@ export function showLink(id, { role = null, otherId = null } = {}) {
   const input = h("input", {
     type: "search",
     class: "search-input",
+    dir: "auto",
     placeholder: "Search by name",
     "aria-label": "Who in your tree? Search by name",
     autocomplete: "off",
@@ -64,7 +65,7 @@ export function showLink(id, { role = null, otherId = null } = {}) {
     spellcheck: "false",
     enterkeyhint: "search",
   });
-  input.addEventListener("input", () => { state.query = input.value; drawList(); });
+  input.addEventListener("input", () => { state.query = input.value; state.otherId = null; state.alsoParent = false; drawAll(); });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); list.querySelector(".link-pick")?.click(); }
   });
@@ -95,11 +96,11 @@ export function showLink(id, { role = null, otherId = null } = {}) {
       type: "button",
       class: "link-pick" + (picked ? " picked" : ""),
       "aria-pressed": String(picked),
-      onclick: () => { state.otherId = picked ? null : otherId; drawAll(); },
+      onclick: () => { state.otherId = picked ? null : otherId; state.alsoParent = false; drawAll(); },
     },
     h("span", { class: "radio-dot", "aria-hidden": "true" }),
     h("span", { class: "row-text" },
-      h("span", { class: "row-name" }, fullName(o)),
+      h("span", { class: "row-name", dir: "auto" }, fullName(o)),
       h("span", { class: "link-rel" + (rel.kind === "none" ? " none" : "") }, relText),
       h("span", { class: "row-sub" }, store.parentsLabel(o) || "Parents not added yet"),
       why ? h("span", { class: "row-sub link-why" }, why) : reason && h("span", { class: "link-reason" }, reason)));
@@ -200,14 +201,14 @@ export function showLink(id, { role = null, otherId = null } = {}) {
     drawChanges();
   }
 
-  function save() {
+  async function save() {
     const o = state.otherId && store.getPerson(state.otherId);
     if (!o) return;
     error.textContent = "";
     const extra = state.alsoParent ? otherParent() : null;
     const joinsMe = !branchOf(data, o.id, groupInfo);
     try {
-      store.change(() => {
+      await store.change(() => {
         if (state.role === "parent") store.linkParent(id, o.id);
         else if (state.role === "child") store.linkParent(o.id, id);
         else store.linkSpouse(o.id, id);
@@ -229,11 +230,11 @@ export function showLink(id, { role = null, otherId = null } = {}) {
 
   openSheet(h("div", { class: "link-sheet" },
     h("div", { class: "form-bar" },
-      h("button", { type: "button", class: "text-btn plain", onclick: closeSheet }, "Cancel"),
+      h("button", { type: "button", class: "text-btn plain", onclick: sheetDismiss }, "Cancel"),
       h("h2", { class: "form-title" }, "Link to the tree"),
       h("span", {})),
     kicker(data.meId ? "Not yet connected to you" : "Not yet connected"),
-    h("p", { class: "dup-name link-name" }, fullName(p)),
+    h("p", { class: "dup-name link-name", dir: "auto" }, fullName(p)),
     h("p", { class: "row-sub" }, store.parentsLabel(p, { full: true }) || "Parents not added yet"),
     h("p", { class: "row-sub" }, `In a separate branch · ${people(branch.count)}`),
     h("div", { class: "person-form link-form" },
