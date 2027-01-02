@@ -19,12 +19,29 @@
 </head>
 <body>
   <header class="top">
-    <h1>Family Tree</h1>
-    <button id="menu-btn" class="menu-btn" aria-label="Menu: undo, relationship finder, export and import">···</button>
+    <div class="top-start">
+      <h1>Family Tree</h1>
+      <div id="top-search-slot" class="top-search-slot"></div>
+    </div>
+    <div class="top-actions">
+      <button id="new-branch-btn" class="new-branch-btn" type="button" title="Start a new family branch" aria-label="Start a new branch">
+        <svg viewBox="0 0 20 20" class="icon" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+        <span class="branch-label-full">New branch</span>
+        <span class="branch-label-short" aria-hidden="true">Branch</span>
+      </button>
+      <div id="top-finder-slot" class="top-finder-slot"></div>
+      <button id="menu-btn" class="menu-btn" type="button" title="Menu: undo, check tree, backups" aria-label="Menu: undo, start a new branch, relationship finder, export and import">
+        <span class="menu-dots" aria-hidden="true">···</span>
+        <span class="menu-label">Menu</span>
+        <span class="menu-dot" hidden aria-hidden="true"></span>
+      </button>
+    </div>
   </header>
   <div id="reminder-bar" class="reminder-bar" role="status" hidden></div>
 
-  <main id="main"></main>
+  <main id="main">
+    <nav class="phone-bar" id="phone-bar" aria-label="Main navigation" hidden></nav>
+  </main>
 
   <dialog id="sheet" aria-label="Person">
     <div id="sheet-body"></div>

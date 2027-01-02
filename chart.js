@@ -372,7 +372,8 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, on
           btn.classList.toggle("has-me", includesMe);
           btn.textContent = includesMe
             ? `+${branch.count} · includes you ›`
-            : `+${branch.count} · ${gens === 1 ? "1 gen" : gens + " gens"} ›`;
+            : `+${branch.count} ${branch.count === 1 ? "person" : "people"} ›`;
+          btn.title = `Show ${name}’s branch (${branch.count} ${branch.count === 1 ? "person" : "people"})`;
           btn.setAttribute("aria-label", `Expand ${name}’s branch, ${branch.count} ${branch.count === 1 ? "person" : "people"}`
             + (gens > 1 ? `, ${gens} generations` : "")
             + (includesMe ? ", including you" : ""));
@@ -380,6 +381,7 @@ export function createChart(container, { onSelect, onEmpty, onFold, onPanEnd, on
           btn.style.left = (n.fold ? n.fold.x : n.x + BOX_W / 2) + "px";
           btn.style.top = (n.fold ? n.fold.y : n.y + BOX_H) + "px";
           btn.textContent = "−";
+          btn.title = `Hide ${name}’s branch`;
           btn.setAttribute("aria-label", `Fold away ${name}’s branch`);
         }
         els.push(btn);

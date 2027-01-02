@@ -68,6 +68,10 @@ export function icon(paths, cls = "icon") {
   return svg;
 }
 
+export const plusIcon = (cls = "icon") => icon('<path d="M10 4v12M4 10h12"/>', cls);
+export const familyTreeIcon = (cls = "icon") => icon('<rect x="7" y="2" width="6" height="5" rx="1"/><path d="M10 7v3M4 13v-3h12v3M16 10v3"/><rect x="1" y="13" width="6" height="5" rx="1"/><rect x="13" y="13" width="6" height="5" rx="1"/>', cls);
+export const branchIcon = (cls = "icon") => icon('<circle cx="5" cy="5" r="2"/><circle cx="15" cy="5" r="2"/><circle cx="5" cy="15" r="2"/><path d="M5 7v6M5 10h7a3 3 0 0 0 3-3"/>', cls);
+
 // A row of two buttons where one is picked, like Son | Daughter.
 export function makeSegment(label, options, picked, onPick, disabledValues = []) {
   const buttons = options.map(([value, text]) =>
@@ -82,7 +86,7 @@ export function makeSegment(label, options, picked, onPick, disabledValues = [])
       },
     }, text));
   return h("div", { class: "field" },
-    h("span", { class: "field-label" }, label),
+    label && h("span", { class: "field-label" }, label),
     h("div", { class: "segment" }, buttons));
 }
 

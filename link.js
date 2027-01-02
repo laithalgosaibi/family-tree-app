@@ -72,7 +72,7 @@ export function showLink(id, { role = null, otherId = null } = {}) {
   const list = h("div", { class: "link-list" });
   const changes = h("div", { class: "link-changes" });
   const error = h("p", { class: "error", role: "alert" });
-  const linkBtn = h("button", { type: "button", class: "btn wide with-icon link-btn", onclick: save });
+  const linkBtn = h("button", { type: "submit", form: "link-form", class: "btn wide with-icon primary-btn link-btn" });
 
   const groupInfo = groups(data);
   const mine = (x) => !!groupInfo.groupOf.get(x)?.isMain;
@@ -115,7 +115,7 @@ export function showLink(id, { role = null, otherId = null } = {}) {
         rows.push(h("p", { class: "label-caps link-caps" }, "Suggested"));
         for (const s of fits.slice(0, 3)) rows.push(pickRow(s.otherId, s.reason));
       } else {
-        rows.push(h("p", { class: "hint" }, `No suggestions from the names. Search for the person ${p.first} joins.`));
+        rows.push(h("p", { class: "hint" }, `No suggestions from the names. Search for the person ${p.first} connects to.`));
       }
       // Someone picked from a search stays showing.
       if (state.otherId && !fits.some((s) => s.otherId === state.otherId)) rows.push(pickRow(state.otherId));
@@ -161,7 +161,7 @@ export function showLink(id, { role = null, otherId = null } = {}) {
     const o = state.otherId && data.people[state.otherId];
     const why = o && problem(o.id);
     linkBtn.disabled = !o || !!why;
-    linkBtn.replaceChildren(linkIcon(), o ? `Link ${p.first} to ${o.first}` : "Choose who to link to");
+    linkBtn.replaceChildren(linkIcon(), o ? `Connect ${p.first} to ${o.first}` : "Choose who to connect to");
     if (!o) return changes.replaceChildren();
     if (why) return changes.replaceChildren(kicker("What changes"), h("p", { class: "error" }, why));
 
@@ -217,7 +217,7 @@ export function showLink(id, { role = null, otherId = null } = {}) {
           if (!store.checkParentLink(extra.id, child)) store.linkParent(extra.id, child);
         }
       }, {
-        message: `${p.first} was linked as ${o.first}’s ${roleWord(p, state.role)}.`,
+        message: `${p.first} was connected as ${o.first}’s ${roleWord(p, state.role)}.`,
         detail: joinsMe ? "The branch joined your tree." : "The two branches are now one.",
         offerUndo: true,
       });
@@ -228,23 +228,28 @@ export function showLink(id, { role = null, otherId = null } = {}) {
     }
   }
 
+  const form = h("form", { id: "link-form", class: "person-form link-form" },
+    segment,
+    h("div", { class: "field" },
+      h("span", { class: "field-label" }, "Who in your tree?"),
+      h("label", { class: "search-box" }, searchIcon(), input)),
+    list,
+    changes);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!linkBtn.disabled) save();
+  });
+
   openSheet(h("div", { class: "link-sheet" },
     h("div", { class: "form-bar" },
       h("button", { type: "button", class: "text-btn plain", onclick: sheetDismiss }, "Cancel"),
-      h("h2", { class: "form-title" }, "Link to the tree"),
+      h("h2", { class: "form-title" }, "Connect to tree"),
       h("span", {})),
-    kicker(data.meId ? "Not yet connected to you" : "Not yet connected"),
-    h("p", { class: "dup-name link-name", dir: "auto" }, fullName(p)),
+    kicker(data.meId ? "Not connected to you yet" : "Not connected yet"),
+    h("p", { class: "dup-name link-name" }, h("bdi", { dir: "auto" }, fullName(p))),
     h("p", { class: "row-sub" }, store.parentsLabel(p, { full: true }) || "Parents not added yet"),
     h("p", { class: "row-sub" }, `In a separate branch · ${people(branch.count)}`),
-    h("div", { class: "person-form link-form" },
-      segment,
-      h("div", { class: "field" },
-        h("span", { class: "field-label" }, "Who in your tree?"),
-        h("label", { class: "search-box" }, searchIcon(), input)),
-      list,
-      changes,
-      linkBtn,
-      error)));
+    form,
+    h("div", { class: "form-footer" }, error, linkBtn)));
   drawAll();
 }

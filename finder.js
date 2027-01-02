@@ -29,19 +29,39 @@ let panel = null;
 let hooks = null; // { chart(), reveal(ids), onClose() }
 let previous = null;
 let state = null; // { from, to, picking: null | "from" | "to", query, mini, next, chosen }
+let routeBackBtn = null;
+let boundWide = false;
 // next: which box the next click on the chart fills ("from" first, then "to").
 // chosen: the box the person clicked themselves, which a chart click then fills instead.
+
+function syncRouteBackBtn() {
+  if (!routeBackBtn) return;
+  const show = !!(state && wide.matches && document.body.classList.contains("route-view"));
+  routeBackBtn.hidden = !show;
+}
 
 // panel: the element the finder draws into (the same one as the person card).
 export function init(panelEl, options) {
   panel = panelEl;
   hooks = options;
-  wide.addEventListener("change", () => {
-    if (!state) return;
-    state.mini = false;
-    draw();
-    follow();
-  });
+  routeBackBtn?.remove();
+  routeBackBtn = h("button", {
+    type: "button",
+    class: "route-back-btn",
+    hidden: true,
+    onclick: () => hooks.onClose(),
+  }, "← Back to family tree");
+  panel.parentElement?.append(routeBackBtn);
+  if (!boundWide) {
+    boundWide = true;
+    wide.addEventListener("change", () => {
+      if (!state) return;
+      state.mini = false;
+      draw();
+      follow();
+      syncRouteBackBtn();
+    });
+  }
 }
 
 export const isOpen = () => !!state;
@@ -69,6 +89,7 @@ export function close({ restore = true } = {}) {
   document.body.classList.remove("finder-on");
   panel.classList.remove("finder", "full", "mini");
   hooks.chart()?.setPair(null);
+  syncRouteBackBtn();
   if (restore && previous && hooks.chart()) hooks.restore(previous);
   previous = null;
 }
@@ -155,6 +176,7 @@ function follow({ move = true, focusStepId = null } = {}) {
   if (!from || !to || from === to) {
     const leavingPath = document.body.classList.contains("route-view");
     chart.setPair(null);
+    syncRouteBackBtn();
     if (leavingPath && previous) hooks.restore(previous);
     return;
   }
@@ -164,6 +186,7 @@ function follow({ move = true, focusStepId = null } = {}) {
   const compact = active.path.length && !state.fullTree;
   if (!compact) hooks.reveal(ids);
   chart.setPair(from, to, compact ? ids : null);
+  syncRouteBackBtn();
   if (focusStepId) chart.focusRouteStep?.(focusStepId);
   if (move && (wide.matches || state.mini)) {
     // Wait a moment so the panel has its final size before fitting the chart around it.
@@ -385,16 +408,16 @@ function answer(data) {
       h("p", { class: "finder-back" }, backLine),
       side && h("p", { class: "person-side" }, side),
       also.map((t) => h("p", { class: "person-side" }, t))),
+    h("div", { class: "finder-actions" },
+      !wide.matches && h("button", { type: "button", class: "btn small with-icon primary-btn finder-show", onclick: () => showOnChart(0) },
+        targetIcon(), "See path on chart"),
+      shareBtn),
+    shareStatus,
     pathToggle,
     wide.matches && h("button",{type:"button",class:"text-btn",onclick:()=>{
       state.fullTree = !state.fullTree; draw(); follow();
     }},state.fullTree ? "Show connection only" : "Show in family tree"),
-    chain(data, rel, active),
-    h("div", { class: "finder-actions" },
-      !wide.matches && h("button", { type: "button", class: "btn small with-icon finder-show", onclick: () => showOnChart(0) },
-        targetIcon(), "Show on the chart"),
-      shareBtn),
-    shareStatus);
+    chain(data, rel, active));
 }
 
 // Not connected: which of them is in a separate branch, and a possible link between the two groups.
@@ -416,14 +439,14 @@ function notConnected(data, from, to) {
     `${fullName(data.people[inBranch])} is in a separate branch, which isn’t joined to your tree yet.`)];
   if (s) {
     out.push(h("div", { class: "branch-suggest finder-suggest" },
-      kicker("Possible link"),
+      kicker("Possible connection"),
       h("p", { class: "branch-question" }, question(data, s)),
       h("p", { class: "row-sub" }, s.reason),
-      h("button", { type: "button", class: "btn small with-icon", onclick: () => showLink(s.id, { role: s.role, otherId: s.otherId }) },
-        linkIcon(), "Link them")));
+      h("button", { type: "button", class: "btn small with-icon primary-btn", onclick: () => showLink(s.id, { role: s.role, otherId: s.otherId }) },
+        linkIcon(), "Connect them")));
   } else {
-    out.push(h("button", { type: "button", class: "btn small with-icon finder-show", onclick: () => showLink(inBranch) },
-      linkIcon(), `Link ${data.people[inBranch].first} to the tree`));
+    out.push(h("button", { type: "button", class: "btn small with-icon primary-btn finder-show", onclick: () => showLink(inBranch) },
+      linkIcon(), `Connect ${data.people[inBranch].first} to tree`));
   }
   return out;
 }
@@ -475,10 +498,10 @@ function chain(data, rel, active = activeRoute(rel)) {
           hooks.onJumpToPerson && h("button", {
             type: "button",
             class: "chain-jump",
-            "aria-label": `Show ${fullName(p)} on chart`,
-            title: `Show ${fullName(p)} on chart`,
+            "aria-label": `Open ${fullName(p)} in tree`,
+            title: `Open ${fullName(p)} in tree`,
             onclick: () => hooks.onJumpToPerson(step.id),
-          }, "Show on chart")));
+          }, "Open")));
     })));
 }
 
@@ -507,11 +530,12 @@ function drawMini(data) {
     type: "button",
     class: "text-btn mini-open",
     onclick: () => { if (ids[position]) hooks.onJumpToPerson(ids[position]); },
-  }, "Show on chart");
+  }, "Open");
   const updatePos = (focus = false) => {
     state.stepIndex = position;
     const person = data.people[ids[position]];
     posLabel.textContent = `${position + 1} of ${ids.length}` + (person ? ` · ${person.first}` : "");
+    if (openBtn) openBtn.textContent = person ? `Open ${person.first}` : "Open";
     prevBtn.disabled = position <= 0;
     nextBtn.disabled = position >= ids.length - 1;
     if (focus && ids[position]) {
