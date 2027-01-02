@@ -103,7 +103,7 @@ export function showEdit(id) {
       rows.length ? h("ul", { class: "rows plain" }, rows) : h("p", { class: "empty" }, emptyText));
 
   // ---- Save ----
-  const saveBtn = h("button", { type: "submit", class: "btn small", form: "edit-form" }, "Save");
+  const saveBtn = h("button", { type: "submit", class: "btn wide primary-btn", form: "edit-form" }, "Save");
   const error = h("p", { class: "error", role: "alert" });
 
   function update() {
@@ -142,17 +142,17 @@ export function showEdit(id) {
   }
 
   const form = h("form", { id: "edit-form", class: "person-form" },
-    first.el, father.el, family.el, nickname.el, genderSeg, error);
+    first.el, father.el, family.el, nickname.el, genderSeg);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     if (!saveBtn.disabled) save();
   });
 
-  openSheet(h("div", {},
+  openSheet(h("div", { class: "edit-sheet" },
     h("div", { class: "form-bar" },
       h("button", { type: "button", class: "text-btn plain", onclick: sheetDismiss }, "Cancel"),
       h("h2", { class: "form-title" }, "Edit person"),
-      saveBtn),
+      h("span", {})),
     form,
     group("Parents", "No parents added yet",
       parents.map((x) => linkRow("parent:" + x.id, x, parentWord(x)))),
@@ -160,11 +160,12 @@ export function showEdit(id) {
       spouses.map((x) => linkRow("spouse:" + x.id, x))),
     group("Children", "No children added yet",
       children.map((x) => linkRow("child:" + x.id, x, store.parentsLabel(x) || childWord(x)))),
-    h("p", { class: "hint" }, "To link someone who is already in the tree, close this and use Add parent, Add child or Add spouse, then type their name."),
+    h("p", { class: "hint" }, "To connect someone who is already in the tree, close Edit, use Add parent, Add child, Add spouse or Add sibling, then choose “Already in the tree”."),
     isMe
       ? h("p", { class: "hint delete-hint" }, "You cannot delete yourself, but you can fix your name. If this is not you, close this and tap This isn’t me on the card.")
       : h("button", { type: "button", class: "btn wide danger with-icon delete-btn", onclick: () => confirmDelete(id) },
-        trashIcon(), `Delete ${p.first}`)));
+        trashIcon(), `Delete ${p.first}`),
+    h("div", { class: "form-footer" }, error, saveBtn)));
   update();
 }
 

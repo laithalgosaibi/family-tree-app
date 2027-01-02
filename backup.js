@@ -22,14 +22,27 @@ let openFinder = () => {};
 let startBranch = () => {};
 
 let visit;
+export function updateMenuDot() {
+  const dot = document.querySelector("#menu-btn .menu-dot");
+  const info = store.backupInfo();
+  const now = Date.now();
+  const since = info.lastBackup || info.firstChange || now;
+  const due = store.hasPeople() && info.changes > 0 &&
+    (info.changes >= store.CHANGES_BEFORE_REMINDER || now - since >= 7 * DAY);
+  if (dot) dot.hidden = !due;
+  const btn = document.getElementById("menu-btn");
+  if (btn) btn.setAttribute("aria-label", due ? "Menu (backup due)" : "Menu");
+}
+
 export function init({ onImported, onFinder, onBranch, onVisit }) {
   visit = onVisit;
   afterImport = onImported;
   openFinder = onFinder;
   startBranch = onBranch;
   // The reminder waits until any open form is closed.
-  sheet.addEventListener("close", () => setTimeout(checkReminder, 300));
-  store.onChange(() => setTimeout(checkReminder, 300));
+  sheet.addEventListener("close", () => setTimeout(() => { updateMenuDot(); checkReminder(); }, 300));
+  store.onChange(() => { updateMenuDot(); setTimeout(checkReminder, 300); });
+  updateMenuDot();
   setTimeout(checkReminder, 800);
 }
 
@@ -72,27 +85,30 @@ export function showMenu() {
   const hasTree = store.hasPeople();
   const last = store.lastChange();
   const previous = store.recovery();
-  const item = (title, sub, onclick, disabled) =>
+  const item = (title, sub, onclick, disabled = false) =>
     h("li", {},
-      h("button", { class: "row", onclick, disabled },
+      h("button", { type: "button", class: "row", onclick, disabled: !!disabled },
         h("span", { class: "row-text" },
           h("span", { class: "row-name" }, title),
           h("span", { class: "row-sub" }, sub)),
         h("span", { class: "chevron", "aria-hidden": "true" }, "›")));
-  openSheet(h("div", {},
+  openSheet(h("div", { class: "menu-sheet" },
     h("div", { class: "form-bar" },
       h("button", { type: "button", class: "text-btn plain", onclick: closeSheet }, "Close"),
       h("h2", { class: "form-title" }, "Menu"),
       h("span", {})),
+    h("p", { class: "label-caps menu-caps" }, "Quick actions"),
     h("ul", { class: "rows menu-undo" },
       item("Undo last change", last ? last.message : "Nothing to undo yet",
         () => { closeSheet(); undoLast(last); }, !last),
-      item("Check tree", "Possible duplicates, missing parents and family links", checkTree, !hasTree),
-      item("Recent changes", "Review or undo changes from this session", showHistory, !last),
-      item("Start a separate branch", "A family you know but can’t place in your tree yet",
+      item("Recent changes", "Review or undo changes from this session", showHistory, !last)),
+    h("p", { class: "label-caps menu-caps" }, "Tree tools"),
+    h("ul", { class: "rows menu-undo" },
+      item("Start a new branch", "A family you know but can’t place in your tree yet",
         () => { closeSheet(); setTimeout(startBranch, 50); }, !hasTree),
       item("Relationship finder", "Pick any two people to see how they are related",
-        () => { closeSheet(); openFinder(); }, !hasTree)),
+        () => { closeSheet(); openFinder(); }, !hasTree),
+      item("Check tree", "Possible duplicates, missing parents and family links", checkTree, !hasTree)),
     h("p", { class: "label-caps menu-caps" }, "Backups"),
     hasTree && h("p", { class: "context" }, lastBackupText()),
     h("ul", { class: "rows" },
@@ -173,7 +189,7 @@ export function showExport() {
   const count = store.allPeople().length;
   const name = fileName();
   const error = h("p", { class: "error", role: "alert" });
-  const saveBtn = h("button", { class: "btn wide with-icon", onclick: () => doExport(name, error) },
+  const saveBtn = h("button", { type: "button", class: "btn wide with-icon primary-btn", onclick: () => doExport(name, error) },
     downloadIcon(), touch.matches ? "Save to Files…" : "Download file");
 
   openSheet(h("div", {},
@@ -240,10 +256,11 @@ function exported(name, shared, text) {
     h("h2",{class:"done-title"},"Check your file"),
     h("p",{class:"file-name-text"},name),
     h("p",{class:"context"},"Look for this file in Files or Downloads. Confirm only if it is there."),
-    h("button",{class:"btn wide",onclick:()=>{
+    h("button",{type:"button",class:"btn wide primary-btn",onclick:()=>{
       if (store.stale() || JSON.stringify(JSON.parse(text).tree) !== JSON.stringify(store.getData()))
         return window.alert("The tree changed. Export the latest version first.");
       store.markBackedUp();
+      updateMenuDot();
       hideBar();
       closeSheet();
     }},"I checked the file"),
@@ -301,6 +318,7 @@ function showImportConfirm(name, parsed, restoring = false) {
   const replace = async () => {
     try { await store.replaceTree(parsed.tree, restoring); }
     catch (e) { window.alert(e.message); return; }
+    updateMenuDot();
     hideBar();
     closeSheet();
     afterImport();
@@ -314,7 +332,7 @@ function showImportConfirm(name, parsed, restoring = false) {
         h("span", {})),
       fileCard(name, from),
       h("p", { class: "context" }, `The ${people(parsed.count)} in this file will be your tree ${onThis()}.`),
-      h("button", { class: "btn wide", onclick: replace }, "Open this tree")));
+      h("button", { type: "button", class: "btn wide primary-btn", onclick: replace }, "Open this tree")));
   }
 
   // There is already a tree here. Importing replaces it, so make that very clear
@@ -404,16 +422,16 @@ function checkReminder() {
     kicker(headline),
     h("h2", { class: "done-title" }, "Time to save a copy"),
     h("p", { class: "context" }, body),
-    h("button", { class: "btn wide", onclick: showExport }, "Export now"),
-    h("button", { class: "text-btn plain center-btn", onclick: closeSheet }, "Not now")));
+    h("button", { type: "button", class: "btn wide primary-btn", onclick: showExport }, "Export now"),
+    h("button", { type: "button", class: "text-btn plain center-btn", onclick: closeSheet }, "Not now")));
 }
 
 function showBar(headline, body) {
   bar.replaceChildren(
     downloadIcon(),
     h("p", { class: "bar-text" }, h("strong", {}, headline + ". "), body),
-    h("button", { class: "text-btn", onclick: hideBar }, "Not now"),
-    h("button", { class: "btn small", onclick: showExport }, "Export now"));
+    h("button", { type: "button", class: "text-btn", onclick: hideBar }, "Not now"),
+    h("button", { type: "button", class: "btn small primary-btn", onclick: showExport }, "Export now"));
   bar.hidden = false;
 }
 

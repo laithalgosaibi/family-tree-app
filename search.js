@@ -23,7 +23,8 @@ function relShort(rel) {
 }
 
 let onPick = () => {};
-let root, input, drop, list, preview, openBtn;
+let root, input, clearBtn, drop, list, preview, openBtn;
+let onStateChange = () => {};
 let rows = []; // [{ id, el }] in the order shown, for the arrow keys
 let current = -1; // which row is highlighted
 let suppressFocusDraw = false;
@@ -31,23 +32,25 @@ let debounceTimer = null;
 const MAX_INITIAL_ROWS = 60;
 
 // Builds the search and puts it in the top bar. pick(id) is called with the person chosen.
-export function init(pick) {
+export function init(pick, { onToggle } = {}) {
   onPick = pick;
+  onStateChange = onToggle || (() => {});
   input = h("input", {
     type: "search",
     class: "search-input",
     dir: "auto",
     placeholder: "Search by name",
     "aria-label": "Search by name",
+    title: "Search by name (/ or ⌘F)",
     autocomplete: "off",
     autocapitalize: "words",
     spellcheck: "false",
     enterkeyhint: "search",
   });
-  const clear = h("button", { type: "button", class: "search-clear", "aria-label": "Clear", hidden: true,
-    onclick: () => { clearTimeout(debounceTimer); input.value = ""; draw(); input.focus(); } }, "×");
+  clearBtn = h("button", { type: "button", class: "search-clear", "aria-label": "Clear", hidden: true,
+    onclick: () => { clearTimeout(debounceTimer); input.value = ""; clearBtn.hidden = true; draw(); input.focus(); } }, "×");
   input.addEventListener("input", () => {
-    clear.hidden = !input.value;
+    clearBtn.hidden = !input.value;
     clearTimeout(debounceTimer);
     if (Object.keys(store.getData().people).length > 600) {
       debounceTimer = setTimeout(() => draw(), 50);
@@ -68,14 +71,16 @@ export function init(pick) {
   drop = h("div", { class: "search-drop", hidden: true }, list, preview);
   drop.addEventListener("keydown", onDropKey);
 
-  openBtn = h("button", { type: "button", class: "search-open", "aria-label": "Search by name", onclick: open }, searchIcon("icon search-glass"));
+  openBtn = h("button", { type: "button", class: "search-open", "aria-label": "Search by name", onclick: open },
+    searchIcon("icon search-glass"),
+    h("span", { class: "bar-label" }, "Search"));
   root = h("div", { class: "search" },
     openBtn,
     h("div", { class: "search-bar" },
-      h("label", { class: "search-box" }, searchIcon("icon"), input, clear),
+      h("label", { class: "search-box" }, searchIcon("icon"), input, clearBtn),
       h("button", { type: "button", class: "text-btn plain search-cancel", onclick: close }, "Cancel")),
     drop);
-  document.querySelector(".top").append(root);
+  (document.getElementById("top-search-slot") || document.querySelector(".top")).append(root);
 
   // Mac: clicking anywhere else closes the drop-down.
   document.addEventListener("pointerdown", (e) => {
@@ -91,15 +96,20 @@ export function init(pick) {
   wide.addEventListener("change", () => close());
 }
 
+export function openButton() { return openBtn; }
+export function homeRoot() { return root; }
+
 // Phone: opens the full-screen search. Mac: puts the cursor in the box.
 export function open() {
   document.body.classList.add("searching");
+  onStateChange(true);
   input.focus();
   draw();
 }
 
 export function close() {
   document.body.classList.remove("searching");
+  onStateChange(false);
   hideDrop();
   input.blur();
 }
@@ -146,6 +156,10 @@ function onDropKey(e) {
 
 function pick(id) {
   close();
+  if (wide.matches && input) {
+    input.value = "";
+    if (clearBtn) clearBtn.hidden = true;
+  }
   onPick(id);
 }
 
